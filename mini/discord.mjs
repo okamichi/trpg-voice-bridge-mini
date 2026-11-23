@@ -210,7 +210,25 @@ export class MiniDiscord {
   }
   notification(n) {
     if (n.type === "characters.changed") this.reportVoiceCommands();
-    else if (
+    else if (n.type === "sfx.notice") {
+      // A refused command is reported every time; the hint on Japanese
+      // descriptions at most once every ten minutes.
+      if (n.notice === "japanese") {
+        if (Date.now() - (this.lastSfxHint ?? 0) < 600000) return;
+        this.lastSfxHint = Date.now();
+      }
+      void this.post({ content: safe(String(n.message ?? "")) });
+    } else if (
+      n.type === "order.skipped" &&
+      n.kind === "sfx" &&
+      n.status === "failed"
+    ) {
+      if (Date.now() - (this.lastSfxFailure ?? 0) < 10000) return;
+      this.lastSfxFailure = Date.now();
+      void this.post({
+        content: `効果音を生成できませんでした：${safe(String(n.reason ?? ""))}`,
+      });
+    } else if (
       n.type === "order.skipped" &&
       n.status === "failed" &&
       Date.now() - this.lastFailure > 60000
@@ -355,6 +373,11 @@ export class MiniDiscord {
               ]
             : []),
           "声の登録：VTTのチャットで `（ブリッジ声登録）声の説明` と発言します。説明を省いて `（ブリッジ声登録）` だけにすると、ここに「声を作る」ボタンを出します。",
+          ...(this.engine.sfx
+            ? [
+                "効果音：VTTのチャットで `(SFX:5)powerful roar of dragon` のように発言します。数字は秒数（1～15、省略時5）、説明は英語がおすすめです。",
+              ]
+            : []),
         ].join("\n"),
       ),
     );

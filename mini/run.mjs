@@ -8,8 +8,13 @@ import { checkDataDir, probePort } from "../src/runtime/startup.mjs";
 import { createMini } from "./app.mjs";
 import { inviteUrl } from "./discord.mjs";
 import { MINI_STEPS } from "./model.mjs";
+import { Sa3SfxProvider, sfxBaseUrl } from "../src/sfx/sa3-provider.mjs";
 
 const TOKEN_ENV = "TRPG_VOICE_BRIDGE_DISCORD_TOKEN";
+const SFX_URL_ENV = "TRPG_VOICE_BRIDGE_SFX_URL";
+export const SFX_STEPS = 8;
+// sa3-server normalizes near full scale; half amplitude sits closer to speech.
+export const SFX_VOLUME = 50;
 
 const port = (value, fallback, label) => {
   if (value === undefined) return fallback;
@@ -48,6 +53,42 @@ async function askToken(first) {
   }
 }
 
+// Sound effects stay on even when the server cannot be reached now: it may
+// be started later, and each sound effect asks it again. Loading the model
+// here makes the first sound as quick as the rest.
+export async function prepareSfx(provider, url, log = console.log) {
+  const health = await provider.health();
+  if (!health.available) {
+    log(
+      `効果音サーバー（${url}）に接続できません。sa3-server を起動すると効果音を使えます。`,
+    );
+    return;
+  }
+  if (health.model && !/sfx/i.test(health.model))
+    log(
+      `効果音サーバーのモデルが「${health.model}」です。効果音には --model small-sfx で起動した sa3-server をおすすめします。`,
+    );
+  if (!health.loaded) {
+    process.stdout.write("効果音モデルを読み込んでいます");
+    const dots = setInterval(() => process.stdout.write("."), 2000);
+    try {
+      await provider.load();
+    } catch (error) {
+      process.stdout.write("\n");
+      log(
+        `${error.status ? error.message : "効果音モデルを読み込めませんでした"}。最初の効果音のときに、もう一度読み込みます。`,
+      );
+      return;
+    } finally {
+      clearInterval(dots);
+    }
+    process.stdout.write("\n");
+  }
+  log(
+    `効果音：有効（${url}${health.model ? `、${health.model}` : ""}${health.encoding ? `/${health.encoding}` : ""}）`,
+  );
+}
+
 // layout() gives { dataDir, speechDir, speechPlace, model } for this start:
 // the package and the source tree keep them in different places.
 export async function runMini({
@@ -67,11 +108,14 @@ export async function runMini({
       "tts-port": { type: "string" },
       steps: { type: "string" },
       "tts-backend": { type: "string" },
+      "sfx-url": { type: "string" },
+      "sfx-steps": { type: "string" },
+      "sfx-volume": { type: "string" },
     },
   });
   if (values.help) {
     console.log(
-      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)`,
+      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n効果音（お試し）：--sfx-url <sa3-serverのURL 例 http://127.0.0.1:8006>（環境変数 ${SFX_URL_ENV} でも可）\n--sfx-steps <1-100> (default ${SFX_STEPS}) --sfx-volume <1-100> (default ${SFX_VOLUME})`,
     );
     return;
   }
@@ -96,6 +140,26 @@ export async function runMini({
     !backends.includes(values["tts-backend"])
   )
     throw exposed(`--tts-backend は${backends.join("、")}から指定してください`);
+  const sfxUrlValue = values["sfx-url"] ?? process.env[SFX_URL_ENV]?.trim();
+  const sfxUrl = sfxUrlValue ? sfxBaseUrl(sfxUrlValue) : null;
+  if (sfxUrlValue && !sfxUrl)
+    throw exposed(
+      "--sfx-url は http://127.0.0.1:8006 のような、効果音サーバー（sa3-server）のURLで指定してください",
+    );
+  const sfxSteps =
+    values["sfx-steps"] === undefined ? SFX_STEPS : Number(values["sfx-steps"]);
+  if (!Number.isInteger(sfxSteps) || sfxSteps < 1 || sfxSteps > 100)
+    throw exposed("--sfx-steps は1～100の整数で指定してください");
+  const sfxVolume =
+    values["sfx-volume"] === undefined
+      ? SFX_VOLUME
+      : Number(values["sfx-volume"]);
+  if (!Number.isInteger(sfxVolume) || sfxVolume < 1 || sfxVolume > 100)
+    throw exposed("--sfx-volume は1～100の整数で指定してください");
+  if (!sfxUrl && (values["sfx-steps"] || values["sfx-volume"]))
+    throw exposed(
+      "--sfx-steps と --sfx-volume は --sfx-url と一緒に指定してください",
+    );
   try {
     if (!statSync(place.model).isFile()) throw Error();
     accessSync(place.model, constants.R_OK);
@@ -169,12 +233,23 @@ export async function runMini({
       throw exposed(`内蔵TTSを開始できませんでした。${runtime.error}`);
     runtime.onFatal = signal;
 
+    const sfx = sfxUrl
+      ? {
+          provider: new Sa3SfxProvider({ baseUrl: sfxUrl }),
+          steps: sfxSteps,
+          gain: sfxVolume / 100,
+        }
+      : undefined;
+    if (sfx) await prepareSfx(sfx.provider, sfxUrl);
+    if (stopping) return;
+
     mini = createMini({
       dataDir,
       ttsPort,
       steps,
       localOrigin: `http://127.0.0.1:${bridgePort}`,
       tts: () => ({ status: runtime.status, error: runtime.error }),
+      sfx,
       providerOptions: {
         resolveProvider: (saved) => runtime.provider(saved),
         fetchImpl: (...request) => runtime.fetch(...request),

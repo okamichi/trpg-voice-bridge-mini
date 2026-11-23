@@ -29,7 +29,8 @@ export function miniConfig(ttsPort) {
 }
 
 // Bridge's Engine, Collector API and Discord Bot without any web page.
-// tts() gives { status, error } of the bundled speech.cpp.
+// tts() gives { status, error } of the bundled speech.cpp. sfx, when given,
+// is { provider, steps, gain } for sound effects from sa3-server.
 export function createMini({
   dataDir,
   localOrigin,
@@ -37,6 +38,7 @@ export function createMini({
   steps,
   tts,
   providerOptions = {},
+  sfx,
   createBotImpl = createBot,
   installed,
   log = (message) => console.error(message),
@@ -54,6 +56,7 @@ export function createMini({
     initial: miniConfig(ttsPort),
     providerOptions: {
       ...providerOptions,
+      ...(sfx ? { sfx } : {}),
       fetchImpl: shapeSynthesis(providerOptions.fetchImpl ?? fetch, steps),
       identify: (event, store) => {
         const named = identify(event, store);

@@ -18,7 +18,7 @@ const GUILD = "11111111111111111",
 
 async function setup(
   t,
-  { tts = { status: "ready", error: "" }, dataDir: shared } = {},
+  { tts = { status: "ready", error: "" }, dataDir: shared, sfx } = {},
 ) {
   // A test that starts Mini twice on one directory passes it to the second
   // setup; only the setup that made the directory removes it.
@@ -54,6 +54,7 @@ async function setup(
     dataDir,
     localOrigin: "http://127.0.0.1:0",
     tts: () => tts,
+    sfx,
     installed: true,
     pairingPollMs: 5,
     log: (message) => logs.push(message),
@@ -843,6 +844,68 @@ test("fixing a voice keeps its reference and its seed; only its settings are sav
   assert.ok(
     mini.app.store.config.voiceProfiles.some(
       (v) => v.voiceId === before.voiceId,
+    ),
+  );
+});
+
+test("without --sfx-url a sound effect command is not read, and says why", async (t) => {
+  const { mini, command, connect, say, posts, generations } = await setup(t);
+  await mini.login("token-1");
+  const joined = await command("join");
+  assert.doesNotMatch(joined.replies[0].content, /効果音：/);
+  await connect();
+  const before = generations.length;
+  assert.equal((await say("(SFX:5)powerful roar of dragon")).status, "ignored");
+  await until(() =>
+    posts.some((m) => m.payload.content.includes("効果音は無効です")),
+  );
+  assert.equal(generations.length, before);
+});
+
+test("with --sfx-url a sound effect plays and its failures are reported", async (t) => {
+  const prompts = [];
+  let failure;
+  const sfx = {
+    steps: 8,
+    gain: 0.5,
+    provider: {
+      async generate(request) {
+        prompts.push(request);
+        if (failure) throw failure;
+        return { wav: mockWav(0.3), durationSeconds: 0.3 };
+      },
+    },
+  };
+  const { mini, command, connect, say, posts } = await setup(t, { sfx });
+  await mini.login("token-1");
+  const joined = await command("join");
+  assert.match(joined.replies[0].content, /効果音：.*\(SFX:5\)/);
+  await connect();
+  const ready = [];
+  mini.app.engine.on("notification", (n) => {
+    if (n.type === "audio.ready") ready.push(n);
+  });
+  assert.equal((await say("（効果音）thunder", "GM")).status, "queued");
+  await until(() => ready.length === 1);
+  assert.equal(ready[0].kind, "sfx");
+  assert.deepEqual(prompts[0], {
+    prompt: "thunder",
+    durationSeconds: 5,
+    steps: 8,
+  });
+
+  assert.equal((await say("(SFX:99)thunder", "GM")).status, "ignored");
+  await until(() => posts.some((m) => m.payload.content.includes("1～15秒")));
+
+  failure = Object.assign(new Error("効果音サーバーに接続できません"), {
+    status: 503,
+  });
+  await say("(SFX:3)explosion", "GM");
+  await until(() =>
+    posts.some((m) =>
+      m.payload.content.includes(
+        "効果音を生成できませんでした：効果音サーバーに接続できません",
+      ),
     ),
   );
 });

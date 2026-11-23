@@ -23,6 +23,8 @@ import {
 } from "./contracts.mjs";
 import { synthesize, inspectWav, AUDIO_LIMIT } from "./provider.mjs";
 import { splitLongUtterance } from "./sentences.mjs";
+import { parseSfx } from "./sfx/parse.mjs";
+import { scaleWav } from "./sfx/audio.mjs";
 import {
   AUDIO_FORMATS,
   DEFAULT_AUDIO_FORMAT,
@@ -36,6 +38,14 @@ export const RECOVERY_INTERVAL_MS = 10000;
 export const PREVIEW_YIELD_MS = 60000;
 // Player and Chatter match this reason to explain the timeout on the message.
 export const GENERATION_TIMEOUT = "生成処理タイムアウト";
+// Sound effects come from their own server and queue (see queueSfx).
+export const SFX_SPEAKER = "効果音";
+export const SFX_DISABLED =
+  "効果音は無効です。起動時に --sfx-url で効果音サーバーを指定してください";
+export const SFX_QUEUE_LIMIT = 5;
+export const SFX_TIMEOUT_MS = 30000;
+export const SFX_JAPANESE_HINT =
+  "効果音の説明は英語のほうが狙った音になりやすいです。例：(SFX:5)powerful roar of dragon";
 export class Engine extends EventEmitter {
   constructor(store, options = {}) {
     super();
@@ -52,6 +62,15 @@ export class Engine extends EventEmitter {
     this.history = [];
     this.queue = [];
     this.busy = false;
+    // options.sfx = { provider, steps, gain, timeoutMs } when sound effects are on.
+    this.sfx = options.sfx ?? null;
+    this.sfxQueue = [];
+    this.sfxWorking = null;
+    this.sfxAbort = null;
+    // Live orders in orderSeq order. Speech and sound effects are made by
+    // separate queues; audio.ready goes out in this order, so a sound effect
+    // never plays before a line posted ahead of it, nor after one posted later.
+    this.outbox = [];
     this.degraded = false;
     this.recovery = null;
     this.lastError = null;
@@ -143,6 +162,7 @@ export class Engine extends EventEmitter {
       characterId: o.characterId,
       speakerName: o.speakerName,
       error: o.error,
+      ...(o.kind ? { kind: o.kind } : {}),
       ...(o.chatTextCleared ? { chatDeleted: true } : {}),
       ...(o.chatMessageId
         ? {
@@ -261,6 +281,24 @@ export class Engine extends EventEmitter {
       !this.config.allowedKinds.includes(e.kind)
     )
       return { http: 200, status: "ignored", reason: "対象外チャネル・種別" };
+    // Before a speaker is discovered or its voice checked: a sound effect
+    // needs no character and no voice.
+    const sfx = parseSfx(e.text);
+    if (sfx)
+      return this.acceptChat(
+        key,
+        fingerprint,
+        {
+          sessionId: this.sessionId,
+          characterId: null,
+          speakerName: e.speaker.name,
+          text: e.text,
+          source: "Collector",
+          sourceMessage: e.source,
+        },
+        null,
+        sfx,
+      );
     const { character: ch, created } = this.store.discover(e);
     if (created) this.notify("characters.changed");
     return this.acceptChat(
@@ -334,19 +372,15 @@ export class Engine extends EventEmitter {
       ch,
     );
   }
-  acceptChat(key, fingerprint, data, ch) {
+  acceptChat(key, fingerprint, data, ch, sfx) {
     const result = this.store.chat.accept(key, fingerprint, data);
     if (result.duplicate) return { ...result, http: 200 };
     this.notify(result.change.type, result.change);
     let audioResult;
     try {
-      audioResult = this.queueSpeech(
-        data.text,
-        ch,
-        key,
-        fingerprint,
-        result.messageId,
-      );
+      audioResult = sfx
+        ? this.queueSfx(sfx, data, key, fingerprint, result.messageId)
+        : this.queueSpeech(data.text, ch, key, fingerprint, result.messageId);
       if (audioResult.status === "ignored")
         this.updateChat(result.messageId, {
           audioStatus: "ignored",
@@ -480,6 +514,7 @@ export class Engine extends EventEmitter {
         };
       this.orders.set(id, o);
       this.queue.push(o);
+      this.outbox.push(o);
     });
     this.updateChatAudio(chatMessageId);
     this.pump();
@@ -530,6 +565,7 @@ export class Engine extends EventEmitter {
     delete order.ready;
     this.orders.set(id, order);
     this.queue.push(order);
+    this.outbox.push(order);
     this.pump();
     return this.publicOrder(order);
   }
@@ -595,9 +631,11 @@ export class Engine extends EventEmitter {
       orderId: o.orderId,
       orderSeq: o.orderSeq,
       characterId: o.characterId,
+      ...(o.kind ? { kind: o.kind } : {}),
       status,
       reason: error ?? status,
     });
+    this.release();
   }
   audioBytes() {
     return [...this.audio.values()].reduce(
@@ -741,28 +779,8 @@ export class Engine extends EventEmitter {
         a = this.saveAudio(wav);
       }
       if (o.epoch !== this.playbackEpoch || o.status !== "synthesizing") return;
-      const now = Date.now();
       this.lastError = null;
-      a.retainUntil = Math.max(a.retainUntil, now + 600000);
-      o.ready = {
-        audio: {
-          id: a.id,
-          url: `/api/v1/rooms/${this.config.roomId}/audio/${a.id}`,
-          bytes: a.bytes,
-          durationMs: a.durationMs,
-          mediaType: a.mediaType,
-        },
-        readyAt: now,
-        playBefore: now + 120000,
-        retainUntil: a.retainUntil,
-      };
-      this.setStatus(o, "ready");
-      this.notify("audio.ready", {
-        ...this.publicOrder(o),
-        ...(this.config.publishTextToPlayers && !o.chatTextCleared
-          ? { text: o.displayText ?? o.text }
-          : {}),
-      });
+      this.markReady(o, a);
       // Chat text is durable; audio order text remains only for the audio lifetime.
     } catch (e) {
       const timeout = e.name === "TimeoutError";
@@ -777,6 +795,170 @@ export class Engine extends EventEmitter {
       this.busy = false;
       this.working = null;
       if (!this.closed) queueMicrotask(() => this.pump());
+    }
+  }
+  markReady(o, a) {
+    const now = Date.now();
+    a.retainUntil = Math.max(a.retainUntil, now + 600000);
+    o.ready = {
+      audio: {
+        id: a.id,
+        url: `/api/v1/rooms/${this.config.roomId}/audio/${a.id}`,
+        bytes: a.bytes,
+        durationMs: a.durationMs,
+        mediaType: a.mediaType,
+      },
+      readyAt: now,
+      playBefore: now + 120000,
+      retainUntil: a.retainUntil,
+    };
+    this.setStatus(o, "ready");
+    o.unannounced = true;
+    this.release();
+  }
+  /** Announces ready orders up to the first one still waiting or being made. */
+  release() {
+    while (this.outbox.length) {
+      const o = this.outbox[0];
+      if (
+        o.epoch === this.playbackEpoch &&
+        ["queued", "synthesizing"].includes(o.status)
+      )
+        return;
+      this.outbox.shift();
+      if (!o.unannounced) continue;
+      delete o.unannounced;
+      if (o.status !== "ready" || o.epoch !== this.playbackEpoch) continue;
+      // Waiting behind an earlier order does not eat into its time to play.
+      o.ready.playBefore = Math.max(o.ready.playBefore, Date.now() + 120000);
+      this.notify("audio.ready", {
+        ...this.publicOrder(o),
+        ...(this.config.publishTextToPlayers && !o.chatTextCleared
+          ? { text: o.displayText ?? o.text }
+          : {}),
+      });
+    }
+  }
+  /**
+   * A sound effect command. Refused commands are recorded as ignored, so
+   * they are never read aloud, and reported with an sfx.notice.
+   */
+  queueSfx(command, data, key, fingerprint, chatMessageId) {
+    const reason = !this.sfx
+      ? SFX_DISABLED
+      : (command.error ?? (!this.accepting ? "読み上げ停止中" : null));
+    if (!reason) {
+      check(
+        this.sfxQueue.length + (this.sfxWorking ? 1 : 0) < SFX_QUEUE_LIMIT,
+        "効果音の生成待ちが多すぎます。少し待ってください",
+        429,
+      );
+      this.prune();
+      check(
+        this.audioBytes() + (this.pendingMessages() + 1) * AUDIO_LIMIT <=
+          this.maxAudioBytes,
+        "音声保管容量が不足しています",
+        429,
+      );
+    }
+    const orderId = randomUUID(),
+      status = reason ? "ignored" : "queued",
+      orderSeq = this.store.record(key, fingerprint, orderId, status);
+    // While reading is stopped, nothing is played or reported, as for speech.
+    if (reason && this.accepting)
+      this.notify("sfx.notice", {
+        notice: this.sfx ? "invalid" : "disabled",
+        speakerName: data.speakerName,
+        message: reason,
+      });
+    if (reason) return { http: 200, orderId, orderSeq, status, reason };
+    if (command.japanese)
+      this.notify("sfx.notice", {
+        notice: "japanese",
+        speakerName: data.speakerName,
+        message: SFX_JAPANESE_HINT,
+      });
+    const o = {
+      orderId,
+      chatMessageId,
+      orderSeq,
+      status,
+      kind: "sfx",
+      characterId: null,
+      speakerName: SFX_SPEAKER,
+      text: null,
+      sfx: {
+        prompt: command.prompt,
+        durationSeconds: command.durationSeconds,
+      },
+      created: Date.now(),
+      epoch: this.playbackEpoch,
+      groupId: orderId,
+      part: 0,
+      parts: 1,
+      pauseBeforeMs: 0,
+    };
+    this.orders.set(orderId, o);
+    this.sfxQueue.push(o);
+    this.outbox.push(o);
+    this.updateChatAudio(chatMessageId);
+    this.pumpSfx();
+    return { http: 202, orderId, orderSeq, status: "queued" };
+  }
+  /** One sound effect at a time; a failure skips only that sound. */
+  async pumpSfx() {
+    if (this.sfxWorking || this.closed || !this.sfx) return;
+    const o = this.sfxQueue.shift();
+    if (!o) return;
+    const controller = new AbortController();
+    this.sfxWorking = o;
+    this.sfxAbort = controller;
+    const stale = () =>
+      this.closed ||
+      controller.signal.aborted ||
+      o.epoch !== this.playbackEpoch ||
+      o.status !== "synthesizing";
+    try {
+      if (o.epoch !== this.playbackEpoch || o.status !== "queued") return;
+      if (Date.now() - o.created > 180000) {
+        this.skip(o, "expired");
+        return;
+      }
+      this.setStatus(o, "synthesizing");
+      const start = performance.now();
+      const signal = AbortSignal.any([
+        controller.signal,
+        AbortSignal.timeout(this.sfx.timeoutMs ?? SFX_TIMEOUT_MS),
+      ]);
+      const { wav } = await this.sfx.provider.generate(
+        {
+          prompt: o.sfx.prompt,
+          durationSeconds: o.sfx.durationSeconds,
+          steps: this.sfx.steps ?? 8,
+        },
+        signal,
+      );
+      if (stale()) return;
+      const gain = this.sfx.gain ?? 1;
+      const a = this.saveAudio(gain === 1 ? wav : scaleWav(wav, gain));
+      o.generationMs = performance.now() - start;
+      if (stale()) return;
+      this.markReady(o, a);
+    } catch (e) {
+      if (!this.closed && !controller.signal.aborted)
+        this.skip(
+          o,
+          "failed",
+          e.name === "TimeoutError"
+            ? "効果音の生成がタイムアウトしました"
+            : e.message,
+        );
+    } finally {
+      if (this.sfxWorking === o) {
+        this.sfxWorking = null;
+        this.sfxAbort = null;
+      }
+      if (!this.closed) queueMicrotask(() => this.pumpSfx());
     }
   }
   markDegraded() {
@@ -881,6 +1063,10 @@ export class Engine extends EventEmitter {
     for (const o of this.queue)
       if (o.preview) o.reject(new Error("全停止しました"));
     this.queue = [];
+    // A sound still being made is dropped; one that arrives late never plays.
+    this.sfxAbort?.abort();
+    this.sfxQueue = [];
+    this.outbox = [];
     this.history = [];
     this.notify(end ? "session.ended" : "playback.reset", {
       baseline: this.store.maxSeq(),
