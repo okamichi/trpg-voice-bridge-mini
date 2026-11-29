@@ -355,7 +355,8 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
         speaker: p.speaker,
         channel: "main",
         visibility: "public",
-        kind: "dialogue",
+        // A line too long to read carries its first characters only.
+        kind: p.tooLong === true ? "too_long" : "dialogue",
         text: p.text,
         occurredAt: p.occurredAt,
       };

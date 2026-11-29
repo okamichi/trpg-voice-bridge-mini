@@ -87,13 +87,13 @@ test("a short line in a reference voice is measured once, then spoken at that le
   assert.equal(response.headers.get("X-Sample-Rate"), String(RATE));
   assert.equal(requests.length, 2);
   const [probe, line] = requests;
-  assert.equal(probe.input, "待って、誰か来る。");
+  assert.equal(probe.input, "……待って、誰か来る。");
   assert.equal(probe.voice, "none");
   assert.equal(probe.steps, 4);
   assert.equal(probe.response_format, "pcm");
   assert.ok(!("instructions" in probe));
   assert.ok(!("cfg_scale_speaker" in probe));
-  assert.equal(line.input, "待って、誰か来る。");
+  assert.equal(line.input, "……待って、誰か来る。");
   assert.equal(line.instructions, "落ち着いた声");
   assert.equal(line.voice, "chat-1");
   assert.equal(line.steps, MINI_STEPS);
@@ -109,7 +109,7 @@ test("a longer line is sent once, with its short sentences joined and no length 
     requests.map((r) => [r.input, r.voice, r.steps, r.seconds]),
     [
       [
-        `待って、${long.slice(0, -1)}、誰か来る。`,
+        `……待って、${long.slice(0, -1)}、誰か来る。`,
         "chat-1",
         MINI_STEPS,
         undefined,
@@ -125,21 +125,56 @@ test("a described voice without a reference is shaped too: the greeting and a ne
   assert.deepEqual(
     requests.map((r) => [r.input, r.voice, r.instructions, r.seconds]),
     [
-      ["こんにちは。", "none", undefined, undefined],
-      ["こんにちは。", "none", "落ち着いた声", 1],
+      ["……こんにちは。", "none", undefined, undefined],
+      ["……こんにちは。", "none", "落ち着いた声", 1],
     ],
   );
 });
 
-test("plain voices and lines with a length given go through unchanged", async () => {
+test("plain voices and lines with a length given are neither joined nor measured", async () => {
   const { requests, say } = speech();
   await say({ input: "待って。誰か来る。", voice: "none", instructions: "" });
   await say({ input: "待って。誰か来る。", seconds: 2 });
   assert.deepEqual(
     requests.map((r) => [r.input, r.voice, r.steps, r.seconds]),
     [
-      ["待って。誰か来る。", "none", MINI_STEPS, undefined],
-      ["待って。誰か来る。", "chat-1", MINI_STEPS, 2],
+      ["……待って。誰か来る。", "none", MINI_STEPS, undefined],
+      ["……待って。誰か来る。", "chat-1", MINI_STEPS, 2],
+    ],
+  );
+});
+
+test("every line speech.cpp is given starts with 「……」, once", async () => {
+  const { requests, say } = speech();
+  const long = "古い地図によれば、この森を抜けた先に遺跡があるはずです。";
+  await say({ input: long });
+  await say({ input: "😲えっ、本当に？" });
+  await say({ input: "……そうか。" });
+  await say({ input: "‥‥そうか、それなら仕方がないな、行こうか。" });
+  assert.deepEqual(
+    requests.map((r) => [r.input, r.voice]),
+    [
+      [`……${long}`, "chat-1"],
+      ["……😲えっ、本当に？", "none"],
+      ["……😲えっ、本当に？", "chat-1"],
+      ["……そうか。", "none"],
+      ["……そうか。", "chat-1"],
+      ["‥‥そうか、それなら仕方がないな、行こうか。", "chat-1"],
+    ],
+  );
+});
+
+test("「……」 does not move a line across the short-line limit", async () => {
+  const { requests, say } = speech();
+  // 16 spoken characters: measured. 17: not measured.
+  await say({ input: "あいうえおかきくけこさしすせそた。" });
+  await say({ input: "あいうえおかきくけこさしすせそたち。" });
+  assert.deepEqual(
+    requests.map((r) => [r.input, r.voice, r.seconds]),
+    [
+      ["……あいうえおかきくけこさしすせそた。", "none", undefined],
+      ["……あいうえおかきくけこさしすせそた。", "chat-1", 1],
+      ["……あいうえおかきくけこさしすせそたち。", "chat-1", undefined],
     ],
   );
 });

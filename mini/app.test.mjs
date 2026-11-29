@@ -7,7 +7,9 @@ import { createBot } from "../discord/bot.mjs";
 import { fakeDiscord, until } from "../discord/test-helpers.mjs";
 import { mockWav } from "../src/provider.mjs";
 import { createMini } from "./app.mjs";
-import { COMMAND, miniReason } from "./discord.mjs";
+import { COMMAND, JOIN_HINTS, miniReason } from "./discord.mjs";
+import { DELIVERY_EMOJI } from "../delivery.mjs";
+import { HELP_TOPICS } from "./help.mjs";
 import { ensureCharacter } from "./identity.mjs";
 
 const GUILD = "11111111111111111",
@@ -187,7 +189,7 @@ async function setup(
     return collector;
   }
   let message = 0;
-  const say = async (text, name = NAME) =>
+  const say = async (text, name = NAME, fields = {}) =>
     (
       await call(
         "/api/v1/events",
@@ -208,6 +210,7 @@ async function setup(
           kind: "dialogue",
           text,
           occurredAt: new Date().toISOString(),
+          ...fields,
         },
         { ...collector.headers, "X-Collector-Id": "collector-1" },
       )
@@ -401,8 +404,9 @@ test("a chat command without a description offers a button; nothing is generated
   const offer = posts.find((m) =>
     m.payload.content.includes("の声を作りますか"),
   );
-  const [button] = offer.payload.components[0].components;
+  const [button, cancel] = offer.payload.components[0].components;
   assert.equal(button.custom_id, `mini:voice:${character().id}`);
+  assert.equal(cancel.label, "キャンセル");
 
   const opened = await send(interaction({ customId: button.custom_id }));
   assert.equal(opened.modal.custom_id, button.custom_id);
@@ -436,8 +440,19 @@ test("a chat command without a description offers a button; nothing is generated
   const choice = () =>
     posts.find((m) => m.payload.content.includes("の声を直しますか"));
   await until(() => choice());
-  const [fix, remake] = choice().payload.components[0].components;
-  assert.deepEqual([fix.label, remake.label], ["今の声を直す", "新しく作る"]);
+  const [fix, remake, decline] = choice().payload.components[0].components;
+  assert.deepEqual(
+    [fix.label, remake.label, decline.label],
+    ["今の声を直す", "新しく作る", "キャンセル"],
+  );
+  const voiceBefore = character().voiceProfileId;
+  const declined = await send(interaction({ customId: decline.custom_id }));
+  assert.deepEqual(declined.replies[0].components, []);
+  assert.equal(
+    declined.replies[0].content,
+    `**${NAME}** の声づくりをやめました。`,
+  );
+  assert.equal(character().voiceProfileId, voiceBefore, "the voice stays");
   assert.equal(fix.custom_id, `mini:edit:${character().id}`);
   assert.equal(remake.custom_id, button.custom_id);
   // A new one starts from the description the character now has.
@@ -635,6 +650,37 @@ test("names left without a voice are cleared at the next start", async (t) => {
   );
   // Close it here, before the first setup's hook removes the directory.
   await again.close();
+});
+
+test("a line is split at sentence ends from 101 characters, also in data brought from Bridge", async (t) => {
+  const first = await setup(t);
+  assert.equal(first.mini.app.store.config.sentenceSplitThresholdChars, 100);
+  first.mini.app.store.change((c) => {
+    c.sentenceSplitThresholdChars = 150;
+  });
+  const dataDir = first.mini.app.store.dir;
+  await first.close();
+  const { mini, command, connect, say, character, generations, close } =
+    await setup(t, { dataDir });
+  assert.equal(mini.app.store.config.sentenceSplitThresholdChars, 100);
+  await mini.login("token-1");
+  await command("join");
+  await connect();
+  await say("（ブリッジ声登録）落ち着いた声。");
+  await until(() => character().voiceProfileId);
+  const sentence = `${"あ".repeat(49)}。`;
+  for (const [text, made] of [
+    [sentence + sentence, 1],
+    [`${sentence}い${sentence}`, 2],
+  ]) {
+    const before = generations.length;
+    const queued = await say(text);
+    assert.equal(queued.status, "queued");
+    await until(() => generations.length >= before + made);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(generations.length - before, made, `${[...text].length}`);
+  }
+  await close();
 });
 
 test("the voice limit is explained without pointing at an admin page", async (t) => {
@@ -845,4 +891,302 @@ test("fixing a voice keeps its reference and its seed; only its settings are sav
       (v) => v.voiceId === before.voiceId,
     ),
   );
+});
+
+// A character with a voice, as a chat registration leaves one.
+function giveVoice(mini, name, fields = {}) {
+  const { character } = ensureCharacter(mini.app.store, name);
+  const id = `voice-${character.id}`;
+  mini.app.store.change((c) => {
+    c.voiceProfiles.push({
+      id,
+      name: `${name}の声`,
+      provider: "irodori-local",
+      voiceId: "none",
+      caption: "落ち着いた声。",
+      seed: "1",
+      speed: 1,
+      steps: 20,
+      ...fields,
+    });
+    c.characters.find((x) => x.id === character.id).voiceProfileId = id;
+  });
+  return character;
+}
+const listed = (reply) =>
+  reply.content
+    .split("\n")
+    .slice(1)
+    .map((line) => line.match(/^\*\*(.*?)\*\*/)[1]);
+const controls = (reply) => reply.components.flatMap((r) => r.components);
+
+test("help answers only the asker, and every topic fits in one message", async (t) => {
+  const { command } = await setup(t);
+  for (const topic of [undefined, ...HELP_TOPICS.map((h) => h.value)]) {
+    const { replies } = await command("help", { topic });
+    assert.equal(replies[0].flags, 64, String(topic));
+    assert.ok([...replies[0].content].length <= 2000, String(topic));
+    assert.match(replies[0].content, /github\.com\/okamichi/);
+  }
+  const emotion = (await command("help", { topic: "emotion" })).replies[0];
+  for (const word of Object.keys(DELIVERY_EMOJI).filter((w) => w !== "通常"))
+    assert.ok(emotion.content.includes(word), word);
+});
+
+test("the list shows names without a voice first, then by name, a page at a time", async (t) => {
+  const { mini, command, send, interaction } = await setup(t);
+  giveVoice(mini, "メリッサ", {
+    caption:
+      "透明感のある若い女性の声。明るく可愛らしく、少し早口で話す。驚くと声が高くなる。",
+    emotionBoost: true,
+  });
+  for (let n = 1; n <= 20; n++)
+    giveVoice(mini, `村人${String(n).padStart(2, "0")}`);
+  ensureCharacter(mini.app.store, "ジャック");
+  const first = (await command("list")).replies[0];
+  assert.equal(first.flags, 64);
+  assert.match(first.content, /^登録キャラ 22人（声なし 1人）　1\/2ページ/);
+  assert.deepEqual(listed(first).slice(0, 3), [
+    "ジャック",
+    "メリッサ",
+    "村人01",
+  ]);
+  assert.match(
+    first.content,
+    /\*\*メリッサ\*\*（速度1・感情ブースト）：透明感のある若い女性の声。明るく可愛らしく、少し早口で話す。…\n/,
+  );
+  assert.match(first.content, /\*\*ジャック\*\*：声なし/);
+  const [menu, back, next] = controls(first);
+  assert.equal(menu.options.length, 20);
+  assert.deepEqual(
+    menu.options.slice(0, 2).map((o) => [o.label, o.description]),
+    [
+      ["ジャック", "声なし"],
+      [
+        "メリッサ",
+        "透明感のある若い女性の声。明るく可愛らしく、少し早口で話す。驚くと声が高くなる。",
+      ],
+    ],
+  );
+  assert.equal(back.disabled, true);
+  assert.equal(next.disabled, false);
+
+  const turned = await send(interaction({ customId: next.custom_id }));
+  const second = turned.replies[0];
+  assert.match(second.content, /2\/2ページ/);
+  assert.deepEqual(listed(second), ["村人19", "村人20"]);
+  assert.deepEqual(
+    controls(second)[0].options.map((o) => o.label),
+    ["村人19", "村人20"],
+  );
+  assert.equal(controls(second)[1].disabled, false);
+  assert.equal(controls(second)[2].disabled, true);
+
+  // A page past the end, after names went, shows the last page.
+  mini.app.store.change((c) => {
+    c.characters = c.characters.filter(
+      (x) => !x.displayName.startsWith("村人1"),
+    );
+  });
+  const shrunk = await send(interaction({ customId: next.custom_id }));
+  assert.match(
+    shrunk.replies[0].content,
+    /登録キャラ 12人（声なし 1人）　1\/1ページ/,
+  );
+  assert.equal(
+    controls(shrunk.replies[0]).length,
+    1,
+    "one page has no buttons",
+  );
+});
+
+test("the list's filter matches as /bridge voice's suggestions do", async (t) => {
+  const { mini, command, send, interaction } = await setup(t);
+  for (const name of ["Verakia", "ヴェラ", "村人:A*", "メリッサ"])
+    giveVoice(mini, name);
+  for (const typed of ["ＶＥＲＡ", "vera", "村人:", "*"]) {
+    let offered;
+    await send(
+      interaction({
+        isAutocomplete: () => true,
+        commandName: "bridge",
+        options: { getFocused: () => typed },
+        respond: async (choices) => {
+          offered = choices.map((c) => c.value);
+        },
+      }),
+    );
+    const reply = (await command("list", { name: typed })).replies[0];
+    assert.deepEqual(
+      controls(reply)[0]?.options.map((o) => o.label) ?? [],
+      offered,
+      typed,
+    );
+  }
+  const odd = (await command("list", { name: "村人" })).replies[0];
+  assert.match(odd.content, /^「村人」を含むキャラ 1人/);
+  assert.match(odd.content, /\*\*村人:A\*\*/, "Discord's marks are taken out");
+  assert.match(
+    (await command("list", { name: "ゴブリン" })).replies[0].content,
+    /^「ゴブリン」を含むキャラはいません/,
+  );
+});
+
+test("a list's buttons stop working after Discord's 15 minutes", async (t) => {
+  const { mini, command, send, interaction } = await setup(t);
+  for (let n = 0; n < 25; n++) giveVoice(mini, `村人${n}`);
+  const next = controls((await command("list")).replies[0])[2];
+  for (const list of mini.discord.lists.values()) list.created -= 16 * 60000;
+  const late = await send(interaction({ customId: next.custom_id }));
+  assert.match(late.replies[0].content, /もう一度 `\/bridge list`/);
+  assert.equal(late.replies[0].flags, 64);
+  const unknown = await send(
+    interaction({ customId: "mini:list:ffffffffffff:1" }),
+  );
+  assert.match(unknown.replies[0].content, /もう一度 `\/bridge list`/);
+});
+
+test("every page of a long list fits in one message", async (t) => {
+  const { mini, command, send, interaction } = await setup(t);
+  for (let n = 0; n < 100; n++)
+    giveVoice(mini, `${"長".repeat(190)}${String(n).padStart(3, "0")}`, {
+      caption: "とても長い声の説明。".repeat(100),
+    });
+  let reply = (await command("list")).replies[0];
+  for (let page = 1; page <= 5; page++) {
+    assert.ok([...reply.content].length <= 2000, `page ${page}`);
+    for (const o of controls(reply)[0].options) {
+      assert.ok([...o.label].length <= 100);
+      assert.ok([...o.description].length <= 100);
+    }
+    const next = controls(reply)[2];
+    if (page < 5)
+      reply = (await send(interaction({ customId: next.custom_id })))
+        .replies[0];
+  }
+  assert.match(reply.content, /5\/5ページ/);
+});
+
+test("choosing a name in the list fixes its voice, or asks how a new one should sound", async (t) => {
+  const { mini, command, send, interaction, posts, generations } =
+    await setup(t);
+  await mini.login("token-1");
+  await command("join");
+  const melissa = giveVoice(mini, "メリッサ");
+  const { character: jack } = ensureCharacter(mini.app.store, "ジャック");
+  const { character: gone } = ensureCharacter(mini.app.store, "消えた人");
+  const menu = controls((await command("list")).replies[0])[0];
+  assert.deepEqual(
+    menu.options.map((o) => o.value),
+    [jack.id, gone.id, melissa.id],
+  );
+  const pick = (id) =>
+    send(interaction({ customId: menu.custom_id, values: [id] }));
+
+  const made = generations.length;
+  const fixing = await pick(melissa.id);
+  assert.match(fixing.replies[0].content, /声づくりを/);
+  await until(() => generations.length > made);
+  assert.ok(posts.some((m) => m.payload.content.includes("の声づくり")));
+
+  const asking = await pick(jack.id);
+  assert.equal(asking.modal.custom_id, `mini:voice:${jack.id}`);
+  assert.ok(!asking.deferred, "the form is Discord's first answer");
+
+  mini.app.store.change((c) => {
+    c.characters = c.characters.filter((x) => x.id !== gone.id);
+  });
+  const missing = await pick(gone.id);
+  assert.match(missing.replies[0].content, /キャラが見つかりません/);
+});
+
+test("join and a new voice point at acting a line", async (t) => {
+  const { mini, command, connect, say, posts, character } = await setup(t);
+  await mini.login("token-1");
+  const joined = (await command("join")).replies[0].content;
+  assert.ok(JOIN_HINTS.some((hint) => joined.includes(hint)));
+  assert.match(joined, /`\/bridge help`/);
+  const again = (await command("join")).replies[0].content;
+  assert.ok(
+    !JOIN_HINTS.some((hint) => joined.includes(hint) && again.includes(hint)),
+    "the hint changes",
+  );
+  await connect();
+  await say("（ブリッジ声登録）落ち着いた声。");
+  await until(() => character().voiceProfileId);
+  await until(() =>
+    posts.some(
+      (m) =>
+        m.payload.content.includes("の声を登録しました") &&
+        m.payload.content.includes("（喜び）こんにちは！"),
+    ),
+  );
+});
+
+test("a line too long to read is told in one line, and neither spoken nor taken as a command", async (t) => {
+  const { mini, command, connect, say, posts, character, generations } =
+    await setup(t);
+  await mini.login("token-1");
+  await command("join");
+  await connect();
+  await say("（ブリッジ声登録）落ち着いた声。");
+  await until(() => character().voiceProfileId);
+  const made = generations.length;
+  const told = (m) => m.payload.content.includes("長すぎて読めませんでした");
+  const head = "巨大な足音と、近づいてくる低い唸…";
+  assert.equal((await say(head, NAME, { kind: "too_long" })).status, "ignored");
+  await until(() => posts.some(told));
+  assert.equal(
+    posts.find(told).payload.content,
+    `⚠ **${NAME}** の発言は長すぎて読めませんでした（500文字まで）：「${head}」`,
+  );
+  await say("（ブリッジ声登録）低くしゃがれた…", "村人A", { kind: "too_long" });
+  await until(() => posts.filter(told).length === 2);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(generations.length, made, "nothing is spoken");
+  assert.ok(
+    !mini.app.store.config.characters.some((c) => c.displayName === "村人A"),
+  );
+  assert.equal((await say(`${"あ".repeat(499)}。`)).status, "queued");
+});
+
+test("while reading has stopped, the first refused line is told, and so is the restart", async (t) => {
+  const { mini, command, connect, say, posts, character } = await setup(t);
+  await mini.login("token-1");
+  await command("join");
+  await connect();
+  await say("（ブリッジ声登録）落ち着いた声。");
+  await until(() => character().voiceProfileId);
+  const count = (text) =>
+    posts.filter((m) => m.payload.content.includes(text)).length;
+  const engine = mini.app.engine;
+
+  engine.degraded = true;
+  for (const line of ["こんにちは。", "こんにちは。", "まだ止まっている？"])
+    assert.notEqual((await say(line)).status, "queued");
+  await until(() => count("読み上げが止まっています") === 1);
+  assert.match(
+    posts.find((m) => m.payload.content.includes("読み上げが止まっています"))
+      .payload.content,
+    new RegExp(`\\*\\*${NAME}\\*\\* の発言を読めませんでした`),
+  );
+  engine.recover();
+  await until(() => count("読み上げを再開しました。") === 1);
+
+  // A generation that ran out of time stops reading; the restart is told.
+  engine.degraded = true;
+  engine.notify("order.skipped", {
+    status: "failed",
+    reason: "生成処理タイムアウト",
+    characterId: character().id,
+  });
+  await until(() => count("回復するまで、読み上げを止めます") === 1);
+  engine.recover();
+  await until(() => count("読み上げを再開しました。") === 2);
+
+  // Nothing was told, so a recovery is not announced.
+  engine.degraded = true;
+  engine.recover();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(count("読み上げを再開しました。"), 2);
 });

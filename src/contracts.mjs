@@ -78,7 +78,10 @@ export function eventSchema(e) {
   );
   check(e.visibility === "public", "公開発言だけを受け付けます");
   check(
-    ["dialogue", "narration"].includes(e.kind) && str(e.channel, 80),
+    // too_long: a line over 500 characters, sent as its first characters so
+    // the table can be told it was not read.
+    ["dialogue", "narration", "too_long"].includes(e.kind) &&
+      str(e.channel, 80),
     "発言種別が不正です",
   );
   check(
