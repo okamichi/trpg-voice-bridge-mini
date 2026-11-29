@@ -60,11 +60,22 @@ export async function remoteVoices(provider, fetchImpl, signal) {
   return { voices: data.data.map((v) => ({ id: v.id, no_ref: v.no_ref })) };
 }
 
-export async function uploadVoice(provider, voiceId, wav, fetchImpl, signal) {
+// transcript is the words the WAV says. speech.cpp's endpoint reads no such
+// field; it goes in the form for a fetch that makes a voice file of the WAV
+// for a model that needs one (Mini's mini/voice-file.mjs).
+export async function uploadVoice(
+  provider,
+  voiceId,
+  wav,
+  fetchImpl,
+  signal,
+  transcript,
+) {
   const speech = provider.type === "speech";
   const form = new FormData();
   form.append("file", new Blob([wav], { type: "audio/wav" }), `${voiceId}.wav`);
   form.append(speech ? "name" : "voice_id", voiceId);
+  if (speech && transcript) form.append("transcript", transcript);
   const r = await fetchImpl(
     `${provider.baseUrl}${speech ? "/speech/voices" : "/v1/audio/voices"}`,
     {

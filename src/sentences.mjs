@@ -1,4 +1,4 @@
-import { DELIVERY_EMOJI, parseDelivery } from "../delivery.mjs";
+import { DELIVERY_EMOJI, SQUARE_CUE, parseDelivery } from "../delivery.mjs";
 
 export const MAX_PARTS = 10;
 export const DEFAULT_SENTENCE_SPLIT_THRESHOLD_CHARS = 150;
@@ -41,8 +41,12 @@ const TRAILING = new Set([
   "\t",
   "\r",
 ]);
-const FREE_CUE =
-  /\[(感情|演技)[:：]([^\[\]\r\n]*)\]|（\s*(感情|演技)[:：]([^（）\r\n]*)）/g;
+const FREE_CUE = new RegExp(
+  `${SQUARE_CUE.source}|（\\s*(感情|演技)[:：]([^（）\\r\\n]*)）`,
+  "g",
+);
+const OPEN = new Set(["（", "[", "［"]),
+  CLOSE = new Set(["）", "]", "］"]);
 
 function speakable(text) {
   try {
@@ -67,8 +71,8 @@ export function splitUtterance(source, maxParts = MAX_PARTS) {
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i];
     current += c;
-    if (c === "（" || c === "[") depth++;
-    else if ((c === "）" || c === "]") && depth > 0) depth--;
+    if (OPEN.has(c)) depth++;
+    else if (CLOSE.has(c) && depth > 0) depth--;
     if (depth === 0 && END.has(c)) {
       while (i + 1 < chars.length && TRAILING.has(chars[i + 1]))
         current += chars[++i];

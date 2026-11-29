@@ -74,3 +74,23 @@ test("constraints use the currently served model and propagate unavailable TTS",
     null,
   );
 });
+test("the family comes from the architecture; Drama 3 has neither fixed steps nor CFG", () => {
+  assert.equal(voiceConstraints(model).family, "irodori-tts");
+  assert.equal(voiceConstraints().family, null);
+  assert.equal(
+    voiceConstraints({ speech: { ...model.speech, architecture: "qwen3-tts" } })
+      .family,
+    null,
+  );
+  assert.deepEqual(
+    voiceConstraints({
+      speech: {
+        architecture: "drama3",
+        task: "synthesis",
+        voices: [{ name: "none" }],
+        options: [{ name: "voice" }, { name: "seed" }],
+      },
+    }),
+    { status: "ready", fixedSteps: null, cfg: false, family: "drama3" },
+  );
+});

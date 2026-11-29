@@ -1,17 +1,22 @@
-import { DELIVERY_EMOJI } from "../delivery.mjs";
+import { DELIVERY_DRAMA_TAGS, DELIVERY_EMOJI } from "../delivery.mjs";
 
 export const README_URL =
   "https://github.com/okamichi/trpg-voice-bridge-mini#readme";
 
-// The emotion words, with the ones that share an emoji shown together:
-// 喜び😆 … 囁き・ささやき・小声👂 … 間⏸️. Made from DELIVERY_EMOJI, so a
-// word added there appears here too.
-export function emotionWords() {
-  const byEmoji = new Map();
-  for (const [word, emoji] of Object.entries(DELIVERY_EMOJI))
-    if (emoji) byEmoji.set(emoji, [...(byEmoji.get(emoji) ?? []), word]);
-  return [...byEmoji]
-    .map(([emoji, words]) => `${words.join("・")}${emoji}`)
+// The emotion words, with the ones that share a cue shown together:
+// 喜び😆 … 囁き・ささやき・小声👂 … 間⏸️, or for Drama 3 the tag each
+// becomes: 喜び→`[喜びを込めて]` … Made from the tables delivery.mjs reads,
+// so a word added there appears here too. family is the model's, as
+// voiceConstraints() gives it.
+export function emotionWords(family) {
+  const drama = family === "drama3";
+  const byCue = new Map();
+  for (const [word, cue] of Object.entries(
+    drama ? DELIVERY_DRAMA_TAGS : DELIVERY_EMOJI,
+  ))
+    if (cue) byCue.set(cue, [...(byCue.get(cue) ?? []), word]);
+  return [...byCue]
+    .map(([cue, words]) => `${words.join("・")}${drama ? `→\`${cue}\`` : cue}`)
     .join(" ");
 }
 
@@ -25,7 +30,9 @@ export const HELP_TOPICS = [
 
 const footer = `\n詳しい説明：<${README_URL}>`;
 
-const TEXTS = {
+// Drama 3 reads a cue in square brackets where it stands, and takes neither
+// a speed nor the CFG or the boost: what it is told to differs.
+const texts = (drama) => ({
   start: [
     "## TRPG Voice Bridge Mini の使い方",
     "1. Discordで、ボイスチャンネルに入ります。",
@@ -59,29 +66,56 @@ const TEXTS = {
     "- `/bridge list`：一覧から選んで、声を直せます。",
     "",
     "**声づくりの画面**",
-    "- 基本設定：声の名前・説明・話す速度・試聴のセリフ",
-    "- 詳細設定：seed（数字を変えると別の声）、CFG、感情ブースト",
-    "- 気に入ったら「この声に決定」を押します。画面は10分で使えなくなります。",
+    ...(drama
+      ? [
+          "- 基本設定：声の名前・説明・試聴のセリフ",
+          "- 詳細設定：seed（数字を変えると別の声）",
+          "- 気に入ったら「この声に決定」を押します。画面は10分で使えなくなります。",
+          "- 決定したときの試聴のセリフは、その声の読み上げ文として覚えます。セリフのとおりに話している候補で決めてください。",
+        ]
+      : [
+          "- 基本設定：声の名前・説明・話す速度・試聴のセリフ",
+          "- 詳細設定：seed（数字を変えると別の声）、CFG、感情ブースト",
+          "- 気に入ったら「この声に決定」を押します。画面は10分で使えなくなります。",
+        ]),
     "",
     "**覚えておくこと**",
     "- 声はキャラの名前ごとに付きます。同じ名前なら、部屋やVTTが変わっても同じ声です。",
     "- 声のないキャラの発言は読み上げません。",
   ],
-  emotion: [
-    "## 感情や演技を付ける",
-    "セリフの中に、絵文字か、全角の丸カッコで指示を書きます。丸カッコの指示は読み上げません。",
-    "```",
-    "（怒り）ふざけるな！（間）……もういい。",
-    "😲えっ、本当に？",
-    "（演技:震える声で、怯えながら）誰か……いるの？",
-    "```",
-    "**使える言葉と絵文字**",
-    emotionWords(),
-    "",
-    "- `（演技:〜）` `（感情:〜）` と書くと、自由な文章で指示できます。発言全体に効きます。",
-    "- 言葉や絵文字の指示は、書いた文にだけ効きます。長い発言で文ごとに変えられます。",
-    "- 上の言葉でも「演技:」「感情:」付きでもない丸カッコ（例：`（小さく笑う）` `（Verakia）`）は、そのまま読み上げます。",
-  ],
+  emotion: drama
+    ? [
+        "## 感情や演技を付ける",
+        "セリフの中に、全角の丸カッコか、角カッコで指示を書きます。指示は読み上げません。",
+        "```",
+        "（怒り）ふざけるな！（間）……もういい。",
+        "あははっ[笑い]、それ本当に言ってるの？",
+        "（演技:震える声で、怯えながら）誰か……いるの？",
+        "```",
+        "**使える言葉と、置き換わるDrama 3の指示**",
+        emotionWords("drama3"),
+        "",
+        "- `（演技:〜）` `（感情:〜）` と書くと、自由な文章で指示できます。発言全体に効きます。",
+        "- 言葉の指示は、Drama 3の書き方に置き換えて、書いた位置で効かせます。",
+        "- `[笑い]` `[ため息]` のように、Drama 3の書き方で直接書くこともできます。角カッコは全角（`［笑い］`）でもかまいません。",
+        "- 絵文字は指示になりません。",
+        "- 上の言葉でも「演技:」「感情:」付きでもない丸カッコ（例：`（小さく笑う）` `（Verakia）`）は、そのまま読み上げます。",
+      ]
+    : [
+        "## 感情や演技を付ける",
+        "セリフの中に、絵文字か、全角の丸カッコで指示を書きます。丸カッコの指示は読み上げません。",
+        "```",
+        "（怒り）ふざけるな！（間）……もういい。",
+        "😲えっ、本当に？",
+        "（演技:震える声で、怯えながら）誰か……いるの？",
+        "```",
+        "**使える言葉と絵文字**",
+        emotionWords(),
+        "",
+        "- `（演技:〜）` `（感情:〜）` と書くと、自由な文章で指示できます。発言全体に効きます。",
+        "- 言葉や絵文字の指示は、書いた文にだけ効きます。長い発言で文ごとに変えられます。",
+        "- 上の言葉でも「演技:」「感情:」付きでもない丸カッコ（例：`（小さく笑う）` `（Verakia）`）は、そのまま読み上げます。",
+      ],
   trouble: [
     "## うまくいかないとき",
     "- **「先にボイスチャンネルに入ってから実行してください」**：自分がボイスチャンネルに入ってから `/bridge join` を実行します。",
@@ -93,8 +127,10 @@ const TEXTS = {
     "- **読み上げが止まった**：生成に時間がかかりすぎると、しばらく読み上げを止めます。止めたときと回復したときは、`/bridge join` を実行したテキストチャンネルに知らせます。",
     "- **`/bridge` のコマンドが出ない・古いまま**：Discordを再起動します（Botを変えたあとなど）。",
   ],
-};
+});
 
-export function helpText(topic = "start") {
-  return [...(TEXTS[topic] ?? TEXTS.start), footer].join("\n");
+// family is the model's, as voiceConstraints() gives it.
+export function helpText(topic = "start", { family } = {}) {
+  const all = texts(family === "drama3");
+  return [...(all[topic] ?? all.start), footer].join("\n");
 }

@@ -93,13 +93,15 @@ export function hasReferenceVoice(voiceId) {
     String(voiceId).toLowerCase(),
   );
 }
-export function payload(text, v, p, deliveryCaptionMode = "append", model) {
+// The line's text and the description it is spoken with. family is the
+// model's, as voiceConstraints() gives it.
+function direct(text, v, deliveryCaptionMode, family) {
   voiceSchema(v);
   check(
     DELIVERY_CAPTION_MODES.includes(deliveryCaptionMode),
     "感情・演技の指定方法が不正です",
   );
-  const delivery = parseDelivery(text);
+  const delivery = parseDelivery(text, { family });
   // The voice description and the line's direction are joined with "/",
   // which listening chose over sentences and labels.
   const instruction = delivery.caption;
@@ -118,48 +120,81 @@ export function payload(text, v, p, deliveryCaptionMode = "append", model) {
           .filter(Boolean)
           .join("/");
   check(caption.length <= 1000, "演技指示込みのcaptionは1000文字までです");
+  return { input: delivery.input, caption, hasReference };
+}
+
+// Drama 3 takes no instructions: it reads the description as a cue in square
+// brackets at the head of the text, which speech.cpp gives the first
+// speaker's tag. A square bracket inside the description, half-width or
+// full-width, would end the cue early or start another: it becomes a round one.
+function dramaCue(caption) {
+  const cue = caption
+    .trim()
+    .replace(/[\[［]/g, "（")
+    .replace(/[\]］]/g, "）");
+  return cue ? `[${cue}] ` : "";
+}
+
+// speech.cpp's request as { body, lead }: lead goes before every input made of
+// body.input, the whole text or a part of it, so a split never loses it.
+function speechRequest(text, v, deliveryCaptionMode, model) {
+  const constraints = voiceConstraints(model);
+  const drama = constraints.family === "drama3";
+  const { input, caption, hasReference } = direct(
+    text,
+    v,
+    deliveryCaptionMode,
+    constraints.family,
+  );
+  const voiceId = hasReference ? v.voiceId : "none";
+  const takes = (name) => model?.speech.options?.some((o) => o.name === name);
+  check(
+    model?.speech.voices.some((voice) => voice.name === voiceId),
+    `参照音声「${v.voiceId}」が現在のTTSにありません`,
+    409,
+  );
+  check(
+    !caption || drama || takes("instructions"),
+    "このモデルは声の説明・演技指示に対応していません。対応するGGUFを選んでください",
+    409,
+  );
+  // speech.cpp refuses an option its model does not take: Drama 3 takes
+  // neither the speed nor the steps.
+  const body = {
+    model: model.id,
+    input,
+    voice: voiceId,
+    response_format: "pcm",
+    ...(takes("speed") ? { speed: v.speed } : {}),
+    ...(takes("steps") ? { steps: constraints.fixedSteps ?? v.steps } : {}),
+    seed: Number(BigInt(v.seed) % (1n << 53n)),
+    ...(takes("instructions") ? { instructions: caption } : {}),
+  };
+  for (const [key, name, active] of [
+    ["cfgScaleText", "cfg_scale_text", true],
+    ["cfgScaleCaption", "cfg_scale_instructions", Boolean(caption.trim())],
+    ["cfgScaleSpeaker", "cfg_scale_speaker", hasReference],
+  ])
+    if (constraints.cfg && active && takes(name) && v[key] != null)
+      body[name] = v[key];
+  // The boost scales the reference: none goes without it, which speech.cpp
+  // refuses it for, and so does a model that takes neither setting, such as
+  // a MeanFlow model.
+  if (
+    v.emotionBoost &&
+    hasReference &&
+    Object.keys(EMOTION_BOOST).every((name) => takes(name))
+  )
+    Object.assign(body, EMOTION_BOOST);
+  return { body, lead: drama ? dramaCue(caption) : "" };
+}
+
+export function payload(text, v, p, deliveryCaptionMode = "append", model) {
   if (p.type === "speech") {
-    const constraints = voiceConstraints(model);
-    const voiceId = hasReference ? v.voiceId : "none";
-    const takes = (name) => model?.speech.options?.some((o) => o.name === name);
-    check(
-      model?.speech.voices.some((voice) => voice.name === voiceId),
-      `参照音声「${v.voiceId}」が現在のTTSにありません`,
-      409,
-    );
-    check(
-      !caption || takes("instructions"),
-      "このモデルは声の説明・演技指示に対応していません。対応するGGUFを選んでください",
-      409,
-    );
-    const body = {
-      model: model.id,
-      input: delivery.input,
-      voice: voiceId,
-      response_format: "pcm",
-      speed: v.speed,
-      steps: constraints.fixedSteps ?? v.steps,
-      seed: Number(BigInt(v.seed) % (1n << 53n)),
-      ...(takes("instructions") ? { instructions: caption } : {}),
-    };
-    for (const [key, name, active] of [
-      ["cfgScaleText", "cfg_scale_text", true],
-      ["cfgScaleCaption", "cfg_scale_instructions", Boolean(caption.trim())],
-      ["cfgScaleSpeaker", "cfg_scale_speaker", hasReference],
-    ])
-      if (constraints.cfg && active && takes(name) && v[key] != null)
-        body[name] = v[key];
-    // The boost scales the reference: none goes without it, which speech.cpp
-    // refuses it for, and so does a model that takes neither setting, such as
-    // a MeanFlow model.
-    if (
-      v.emotionBoost &&
-      hasReference &&
-      Object.keys(EMOTION_BOOST).every((name) => takes(name))
-    )
-      Object.assign(body, EMOTION_BOOST);
-    return JSON.stringify(body);
+    const { body, lead } = speechRequest(text, v, deliveryCaptionMode, model);
+    return JSON.stringify({ ...body, input: lead + body.input });
   }
+  const { input, caption } = direct(text, v, deliveryCaptionMode);
   const irodori = {
     caption,
     seed: "__SEED__",
@@ -175,7 +210,7 @@ export function payload(text, v, p, deliveryCaptionMode = "append", model) {
     if (v[k] !== undefined && v[k] !== null) irodori[a] = v[k];
   return JSON.stringify({
     model: p.model,
-    input: delivery.input,
+    input,
     voice: v.voiceId,
     response_format: "wav",
     speed: v.speed,
@@ -278,8 +313,11 @@ export async function synthesize(
 // the WAV; cancellation also stops work on the server when 120 seconds is met.
 async function synthesizeSpeech(text, voice, provider, options) {
   const { fetchImpl, signal, deliveryCaptionMode, model } = options;
-  const base = JSON.parse(
-    payload(text, voice, provider, deliveryCaptionMode, model),
+  const { body: base, lead } = speechRequest(
+    text,
+    voice,
+    deliveryCaptionMode,
+    model,
   );
   let rate,
     bytes = 0,
@@ -291,7 +329,7 @@ async function synthesizeSpeech(text, voice, provider, options) {
     const response = await fetchImpl(`${provider.baseUrl}/v1/audio/speech`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...base, input }),
+      body: JSON.stringify({ ...base, input: lead + input }),
       signal,
     });
     if (!response.ok) {

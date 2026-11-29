@@ -284,6 +284,9 @@ export class ChatVoices {
     }, 180000);
     waitTimer.unref();
     try {
+      // A voice registered without the form is heard with the confirmation;
+      // the form saves the line it was last heard with.
+      if (!task.designer) task.voice.sample = VOICE_CONFIRMATION;
       const wav = task.designer
         ? await task.designer.run(task, () => this.valid(task))
         : await engine.preview(VOICE_CONFIRMATION, task.voice, {
@@ -316,6 +319,9 @@ export class ChatVoices {
           provider: task.provider,
           voiceId: task.referenceId,
           wav,
+          // What was heard is the voice's line, spoken: Drama 3 reads these
+          // words beside the recording.
+          transcript: task.voice.sample,
           wait: true,
           signal: task.controller.signal,
           before: () => {

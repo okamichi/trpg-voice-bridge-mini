@@ -197,3 +197,127 @@ test("the emotion boost goes only with a reference voice, to a model that takes 
       message: /感情ブースト/,
     });
 });
+
+// Drama 3 as speech.cpp serves it: its options, no speed, steps or
+// instructions among them.
+const drama = (voices = ["none", "r"]) => ({
+  id: "Drama-35B-A3B-Japanese-v3-Q4_K",
+  speech: {
+    architecture: "drama3",
+    task: "synthesis",
+    voices: voices.map((name) => ({ name })),
+    options: [
+      "voice",
+      "language",
+      "seed",
+      "max_seconds",
+      "top_k",
+      "top_p",
+      "temperature",
+      "experts_on_cpu",
+    ].map((name) => ({ name })),
+  },
+});
+const dramaVoice = (caption, voiceId = "r", fields = {}) => ({
+  id: "v",
+  name: "v",
+  provider: "irodori-local",
+  voiceId,
+  caption,
+  seed: "42",
+  speed: 1.2,
+  steps: 12,
+  cfgScaleText: 3,
+  cfgScaleSpeaker: 4,
+  emotionBoost: true,
+  ...fields,
+});
+
+test("Drama 3 gets the description at the head of the text and none of Irodori's options", async () => {
+  const { payload } = await import("./provider.mjs");
+  const sent = (text, caption, voiceId = "r", mode = "replace") =>
+    JSON.parse(
+      payload(
+        text,
+        dramaVoice(caption, voiceId),
+        { type: "speech" },
+        mode,
+        drama(),
+      ),
+    );
+  assert.deepEqual(sent("こんにちは。", "落ち着いた大人の男性の声"), {
+    model: "Drama-35B-A3B-Japanese-v3-Q4_K",
+    input: "[落ち着いた大人の男性の声] こんにちは。",
+    voice: "r",
+    response_format: "pcm",
+    seed: 42,
+  });
+  // With a reference, the direction replaces the description, as for Irodori.
+  assert.equal(
+    sent("（演技：悲しそうに）私、今ひとりなの...。", "明るい声").input,
+    "[演技: 悲しそうに] 私、今ひとりなの...。",
+  );
+  // Without one, both go, joined with a slash.
+  assert.equal(
+    sent("（演技：悲しそうに）私、今ひとりなの...。", "明るい声。", "none")
+      .input,
+    "[明るい声/演技: 悲しそうに] 私、今ひとりなの...。",
+  );
+  assert.equal(
+    sent("（演技:小声で）待って。", "落ち着いた声", "none", "prepend").input,
+    "[演技: 小声で/落ち着いた声] 待って。",
+  );
+  // Shorthand becomes Drama 3's tag where it stands.
+  assert.equal(
+    sent("あははっ（笑い）、それ本当に？（ため息）まぁいいけど。", "").input,
+    "あははっ[笑い]、それ本当に？[ため息]まぁいいけど。",
+  );
+  // A bracket in the description cannot close the cue early.
+  assert.equal(
+    sent("はい。", "低い声[老人]［嗄れ声］ ").input,
+    "[低い声（老人）（嗄れ声）] はい。",
+  );
+  // A full-width cue is read as the half-width one Drama 3 learned.
+  assert.equal(
+    sent("［感情：悲しみ］さようなら。［ため息］", "").input,
+    "[悲しげに]さようなら。[ため息]",
+  );
+  assert.equal(
+    sent("［演技：囁くように］ねえ。", "明るい声").input,
+    "[演技: 囁くように] ねえ。",
+  );
+  assert.equal(sent("はい。", "  ").input, "はい。");
+});
+
+test("Drama 3 keeps the description at the head of each half of a text split for length", async () => {
+  const { synthesize } = await import("./provider.mjs");
+  const inputs = [];
+  const text = "一つ目の文です。二つ目の文です。";
+  const wav = await synthesize(
+    text,
+    dramaVoice("穏やかな声", "none"),
+    { type: "speech", baseUrl: "http://tts.invalid" },
+    {
+      model: drama(),
+      deliveryCaptionMode: "replace",
+      fetchImpl: async (_url, request) => {
+        const body = JSON.parse(request.body);
+        inputs.push(body.input);
+        if (body.input === `[穏やかな声] ${text}`)
+          return Response.json(
+            { error: { param: "input", code: "unsupported_value" } },
+            { status: 400 },
+          );
+        return new Response(Buffer.alloc(4800), {
+          headers: { "X-Sample-Rate": "24000" },
+        });
+      },
+    },
+  );
+  assert.deepEqual(inputs, [
+    `[穏やかな声] ${text}`,
+    "[穏やかな声] 一つ目の文です。",
+    "[穏やかな声] 二つ目の文です。",
+  ]);
+  assert.equal(wav.length, 44 + 9600);
+});

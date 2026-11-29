@@ -8,6 +8,7 @@ TRPG Voice Bridge Miniには、音声モデル「Irodori-TTS-v4.1-Small」のQ4_
 | Irodori-TTS-v4.1-Anime      | Smallを、アニメ調の話し方の音声で追加学習したモデル                                                                                  | 0.86GB（Q4_K）   | MIT                                                     | スクリプトで作ります（[1](#1-anime版とyomi版を作る)）         |
 | Irodori-TTS-v4.1-Small-Yomi | Smallを、漢字をより正しく読むように追加学習したモデル                                                                                | 0.86GB（Q4_K）   | MIT                                                     | スクリプトで作ります（[1](#1-anime版とyomi版を作る)）         |
 | Irodori-TTS-v4-Large        | Smallの約4倍の大きさのモデル。声の説明や元の音声によく従います。そのかわり、漢字の読みは少し不正確で、音声を作るのに2〜4倍かかります | 2.62GB（Q4_K）～ | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | Miniでダウンロードします（[2](#2-large版をダウンロードする)） |
+| Drama-3-Japanese（試験的）  | Fish Audio Drama 3を日本語で追加学習した、とても大きなモデル。笑い・ため息などの演技を、文の中の好きな位置に入れられます             | 22.4GB（Q4_K）   | Fish Audio Community License                            | ダウンロードします（[4](#4-drama-3-japaneseを使う試験的)）    |
 
 用意したモデルは、起動するときに指定します（[3](#3-モデルを指定して起動する)）。指定しなければ、いつもどおりSmallで起動します。
 
@@ -165,7 +166,97 @@ trpg-voice-bridge-mini.exe
 - 指定が効くのは、その起動のときだけです。次にふつうに起動すると、Smallに戻ります。Windowsの `set` は、そのコマンドプロンプトの画面を閉じるまで効きます。
 - ファイルが見つからないときは、「音声モデルが見つかりません」と表示して起動しません。
 - 起動オプション（`--steps` など）も、いつもどおり付けられます。
-- キャラと声の登録（`data` フォルダ）は、モデルを替えてもそのまま使えます。登録した声の元になる音声は、Anime版・Yomi版・Large版でも読み上げに使えます。
+- キャラと声の登録（`data` フォルダ）は、モデルを替えてもそのまま使えます。登録した声の元になる音声は、Anime版・Yomi版・Large版でも読み上げに使えます。Drama-3-Japaneseだけは別のフォルダで使います（[4](#4-drama-3-japaneseを使う試験的)）。
+
+## 4. Drama-3-Japaneseを使う（試験的）
+
+[Drama-3-Japanese](https://huggingface.co/Aratako/Drama-3-Japanese) は、Fish Audio Drama 3を日本語で追加学習したモデルです。speech.cpp用のGGUFが [StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf](https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf) で公開されています。
+
+### 必要なもの
+
+- 22.4GB（Q4_K）のファイルを置ける空き容量
+- 約22GiBのメモリ（MacではGPUと共有のメモリ）。足りないと、起動できないか、とても遅くなります。
+- ライセンスは [Fish Audio Community License](https://huggingface.co/Aratako/Drama-3-Japanese) です。使う前に、モデルカードとライセンスを読んでください。
+
+### ダウンロードする
+
+**スクリプトでダウンロードする**
+
+次のファイルを、Miniのフォルダ（`trpg-voice-bridge-mini` と同じ場所）に保存します。保存のしかたは[Anime版のスクリプト](#スクリプトを用意する)と同じです。
+
+| パソコン | 保存するファイル                                                                                                |
+| -------- | --------------------------------------------------------------------------------------------------------------- |
+| macOS    | [get-model_drama3-ja.sh](https://github.com/okamichi/trpg-voice-bridge-mini/blob/main/get-model_drama3-ja.sh)   |
+| Windows  | [get-model_drama3-ja.bat](https://github.com/okamichi/trpg-voice-bridge-mini/blob/main/get-model_drama3-ja.bat) |
+
+- macOS：ターミナルで、[Anime版](#作る)と同じように `cd` してから、`sh get-model_drama3-ja.sh` と入力してEnterを押します。
+- Windows：Miniのフォルダの `get-model_drama3-ja.bat` をダブルクリックします。警告が出たら、「詳細情報」を押してから「実行」を押します。
+
+下の手順と同じことをします。保存先も同じ `models/drama3-ja` で、SHA-256も確かめます。「できました」と表示されたら完了です。途中で止まったときは、もう一度実行すると続きからダウンロードします。
+
+**手で入力してダウンロードする**
+
+Miniのフォルダで、次のように入力します。
+
+**macOS**（ターミナルで、[Anime版](#作る)と同じように `cd` してから）
+
+```bash
+mkdir -p models/drama3-ja && cd models/drama3-ja
+B=https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf/resolve/main
+curl -L -C - -O $B/Drama-35B-A3B-Japanese-v3-Q4_K.gguf
+curl -L -O $B/SHA256SUMS.txt
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+cd ../..
+```
+
+最後に `Drama-35B-A3B-Japanese-v3-Q4_K.gguf: OK` と表示されれば、ファイルは正しくダウンロードできています。途中で止まったときは、もう一度同じように入力すると、続きからダウンロードします。
+
+**Windows**（Miniのフォルダでコマンドプロンプトを開いて）
+
+```bat
+mkdir models\drama3-ja
+cd models\drama3-ja
+curl -L -C - -O https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf/resolve/main/Drama-35B-A3B-Japanese-v3-Q4_K.gguf
+curl -L -O https://huggingface.co/StudioYebisu-ship-it/Drama-3-Japanese-speech-cpp-gguf/resolve/main/SHA256SUMS.txt
+certutil -hashfile Drama-35B-A3B-Japanese-v3-Q4_K.gguf SHA256
+cd ..\..
+```
+
+`certutil` が表示した値が、`SHA256SUMS.txt` の `Drama-35B-A3B-Japanese-v3-Q4_K.gguf` の行の値と同じなら、ファイルは正しくダウンロードできています。
+
+### 起動する
+
+**Irodoriとは別のデータフォルダで使います。** `--data-dir` で、新しいフォルダを指定してください。
+
+**macOS**
+
+```bash
+TRPG_VOICE_BRIDGE_MINI_MODEL=./models/drama3-ja/Drama-35B-A3B-Japanese-v3-Q4_K.gguf ./trpg-voice-bridge-mini --data-dir ./data-drama3
+```
+
+**Windows**
+
+```bat
+set TRPG_VOICE_BRIDGE_MINI_MODEL=.\models\drama3-ja\Drama-35B-A3B-Japanese-v3-Q4_K.gguf
+trpg-voice-bridge-mini.exe --data-dir .\data-drama3
+```
+
+ソースから起動している場合は、`./trpg-voice-bridge-mini` を `npm start --` に置き換えます（例：`npm start -- --data-dir ./data-drama3`）。
+
+- ファイルが大きいので、起動に数分かかることがあります。Miniは、5GBを超えるモデルでは最大10分待ちます。
+- Irodoriで作った声は、Drama 3では使えません。Drama 3は、声の元になる音声と、その音声が話している文（読み上げ文）を組にして使いますが、Irodoriで作った声には読み上げ文がないためです。
+
+### Irodoriとの違い
+
+- 声の説明は、読み上げる文の先頭に `[落ち着いた大人の男性の声] こんにちは。` のような形で付けて、モデルに渡します。参照音声のある声で演技の指示があると、声の説明のかわりに演技の指示を付けます（Irodoriと同じ）。
+- （笑い）（ため息）などの短い指示は、Drama 3の書き方（`[笑い]`、`[ため息]` など）に置き換えて、書いた位置で効かせます。チャットに `[囁き]` のように、Drama 3の書き方で直接書くこともできます。角カッコは全角（`［囁き］`）でもかまいません。Miniが半角に直してから渡します。
+- 話す速度、生成ステップ数（`--steps`）、CFG、感情ブーストは使いません。声づくりのフォームにも出ません。設定できるのは、声の説明、試聴するセリフ、seedです。
+- 声づくりで決定すると、最後に試聴したセリフを、その声の読み上げ文として保存します（`reference-voices.json`）。声を登録するときと、Miniを起動して最初にその声を使うときに、元の音声と読み上げ文から、Drama 3用の声のファイルを作ります。ファイルは作るたびに消します。
+- `/bridge help`、`/bridge join` のときのヒント、`/bridge list` も、Drama 3に合わせた内容になります。感情の指示の説明は絵文字ではなくDrama 3の書き方になり、一覧には速度と感情ブーストを出しません。
+
+### 分かっている問題
+
+- Mac（Metal）では、同梱のspeech.cpp（0.11.2）で、タグの入った文や参照音声のある声を読ませると、`logits that are not finite numbers` というエラーで止まることがあります（speech.cppのIssue #237と同じ症状）。短い文や、声の説明だけの文は読めます。
 
 ## 注意
 
@@ -173,6 +264,7 @@ trpg-voice-bridge-mini.exe
   - Anime版：MITライセンスで、Smallと同じ利用上の制限があります（[モデルカード](https://huggingface.co/phasefield-audio/Irodori-TTS-v4.1-Anime)）。
   - Yomi版：MITライセンスです（[モデルカード](https://huggingface.co/takuma104/Irodori-TTS-v4.1-Small-Yomi)）。
   - Large版：[Gemma Terms of Use](https://ai.google.dev/gemma/terms) です（[モデルカード](https://huggingface.co/Aratako/Irodori-TTS-v4-Large)）。
+  - Drama-3-Japanese：Fish Audio Community License です（[モデルカード](https://huggingface.co/Aratako/Drama-3-Japanese)）。
 - Anime版のモデルカードには、声の説明と絵文字の効き方がSmallと違う場合がある、と書かれています。Miniの声の説明や、（怒り）などの演技の指示の効き方が変わることがあります。
 - 音声を作るときのステップ数（最初は12）は、Smallで聴き比べて決めた値です。ほかのモデルで聞こえ方が気になるときは、`--steps` で変えてみてください。
 - [README](README.md#利用上の注意)の「利用上の注意」も守ってください。

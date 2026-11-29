@@ -7,8 +7,13 @@ import { createBot } from "../discord/bot.mjs";
 import { fakeDiscord, until } from "../discord/test-helpers.mjs";
 import { mockWav } from "../src/provider.mjs";
 import { createMini } from "./app.mjs";
-import { COMMAND, JOIN_HINTS, miniReason } from "./discord.mjs";
-import { DELIVERY_EMOJI } from "../delivery.mjs";
+import {
+  COMMAND,
+  DRAMA_JOIN_HINTS,
+  JOIN_HINTS,
+  miniReason,
+} from "./discord.mjs";
+import { DELIVERY_DRAMA_TAGS, DELIVERY_EMOJI } from "../delivery.mjs";
 import { HELP_TOPICS } from "./help.mjs";
 import { ensureCharacter } from "./identity.mjs";
 
@@ -20,7 +25,7 @@ const GUILD = "11111111111111111",
 
 async function setup(
   t,
-  { tts = { status: "ready", error: "" }, dataDir: shared } = {},
+  { tts = { status: "ready", error: "" }, dataDir: shared, family } = {},
 ) {
   // A test that starts Mini twice on one directory passes it to the second
   // setup; only the setup that made the directory removes it.
@@ -56,6 +61,7 @@ async function setup(
     dataDir,
     localOrigin: "http://127.0.0.1:0",
     tts: () => tts,
+    family,
     installed: true,
     pairingPollMs: 5,
     log: (message) => logs.push(message),
@@ -1189,4 +1195,47 @@ test("while reading has stopped, the first refused line is told, and so is the r
   engine.recover();
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(count("読み上げを再開しました。"), 2);
+});
+
+test("with Drama 3, help, hints and the list speak of what it takes", async (t) => {
+  const { mini, command } = await setup(t, { family: "drama3" });
+  const emoji = /\p{Extended_Pictographic}/u;
+  for (const topic of [undefined, ...HELP_TOPICS.map((h) => h.value)]) {
+    const { content } = (await command("help", { topic })).replies[0];
+    assert.ok([...content].length <= 2000, String(topic));
+    assert.doesNotMatch(content, emoji, String(topic));
+  }
+  const emotion = (await command("help", { topic: "emotion" })).replies[0]
+    .content;
+  for (const [word, tag] of Object.entries(DELIVERY_DRAMA_TAGS).filter(
+    ([w]) => w !== "通常",
+  )) {
+    assert.ok(emotion.includes(word), word);
+    assert.ok(emotion.includes(tag), tag);
+  }
+  assert.match(emotion, /`\[笑い\]` `\[ため息\]` のように/);
+  const voice = (await command("help", { topic: "voice" })).replies[0].content;
+  assert.match(voice, /基本設定：声の名前・説明・試聴のセリフ/);
+  assert.doesNotMatch(voice, /速度|CFG|感情ブースト/);
+  // Irodori's texts stay as they were.
+  const irodori = await setup(t);
+  const plain = (await irodori.command("help", { topic: "voice" })).replies[0]
+    .content;
+  assert.match(plain, /話す速度/);
+
+  await mini.login("token-1");
+  const hints = [];
+  for (let n = 0; n < DRAMA_JOIN_HINTS.length; n++)
+    hints.push((await command("join")).replies[0].content);
+  for (const hint of DRAMA_JOIN_HINTS)
+    assert.ok(
+      hints.some((joined) => joined.includes(hint)),
+      hint,
+    );
+  assert.ok(!hints.some((joined) => emoji.test(joined)));
+
+  giveVoice(mini, "メリッサ", { caption: "明るい声。", emotionBoost: true });
+  const list = (await command("list")).replies[0].content;
+  assert.match(list, /\*\*メリッサ\*\*：明るい声。/);
+  assert.doesNotMatch(list, /速度|感情ブースト/);
 });

@@ -227,7 +227,14 @@ export class ReferenceVoices {
             check(!issue, issue?.message, 409);
             const wav = this.store.wav(id, entry.sha256);
             kind = "upload";
-            await uploadVoice(provider, id, wav, this.fetch, signal);
+            await uploadVoice(
+              provider,
+              id,
+              wav,
+              this.fetch,
+              signal,
+              entry.transcript,
+            );
             this.store.bind(id, provider);
             this.clear(provider, id);
             changed = true;
@@ -257,10 +264,13 @@ export class ReferenceVoices {
       ? this.exclusive(restore)
       : remoteVoices(provider, this.fetch, signal);
   }
+  // transcript, when given, is the words the recording says. It is saved
+  // with the recording and goes with it to the TTS each time.
   register({
     provider,
     voiceId,
     wav,
+    transcript,
     signal,
     wait = false,
     before = () => {},
@@ -278,6 +288,7 @@ export class ReferenceVoices {
         provider: structuredClone(provider),
         voiceId,
         wav,
+        transcript,
         signal,
         before,
         resolve,
@@ -335,7 +346,11 @@ export class ReferenceVoices {
           );
           signal.throwIfAborted();
           task.before();
-          const receipt = this.store?.save(task.voiceId, task.wav);
+          const receipt = this.store?.save(
+            task.voiceId,
+            task.wav,
+            task.transcript,
+          );
           task.saved = Boolean(this.store);
           try {
             await uploadVoice(
@@ -344,6 +359,7 @@ export class ReferenceVoices {
               task.wav,
               this.fetch,
               signal,
+              task.transcript,
             );
           } catch (error) {
             if (error.notRegistered && receipt) {

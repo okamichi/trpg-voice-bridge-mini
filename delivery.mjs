@@ -26,11 +26,49 @@ export const DELIVERY_EMOJI = Object.freeze({
   間: "⏸️",
 });
 
-export function parseDelivery(text) {
+// The same shorthand for Drama 3, which reads a cue in square brackets where
+// it stands in the text. Chosen from Drama-3-Japanese's TAG_LIST; 緊張 and 自信
+// are not in it and are written as the list writes its other cues.
+export const DELIVERY_DRAMA_TAGS = Object.freeze({
+  通常: "",
+  喜び: "[喜びを込めて]",
+  怒り: "[怒りを込めて]",
+  悲しみ: "[悲しげに]",
+  驚き: "[驚いて]",
+  心配: "[心配そうに]",
+  緊張: "[緊張して]",
+  安堵: "[安堵して]",
+  自信: "[自信たっぷりに]",
+  照れ: "[照れながら]",
+  囁き: "[囁き]",
+  ささやき: "[囁き]",
+  小声: "[囁き]",
+  優しく: "[優しく]",
+  笑い: "[笑い]",
+  ため息: "[ため息]",
+  早口: "[早口で]",
+  ゆっくり: "[ゆっくりと]",
+  叫び: "[叫び]",
+  眠そう: "[眠そうに]",
+  懇願: "[懇願するように]",
+  ナレーション: "[ナレーション]",
+  間: "[少し間を置いて]",
+});
+
+// A cue in square brackets, written in half-width or full-width ones: a
+// Japanese input method gives ［］ as readily as [].
+export const SQUARE_CUE = /[\[［](感情|演技)[:：]([^\[\]［］\r\n]*)[\]］]/;
+
+// family is the model's, as voiceConstraints() gives it: Drama 3 gets its
+// tags in place of the emoji, and a full-width ［…］ as the […] it reads as
+// a cue. Both tables hold the same shorthand.
+export function parseDelivery(text, { family } = {}) {
+  const drama = family === "drama3";
+  const cues = drama ? DELIVERY_DRAMA_TAGS : DELIVERY_EMOJI;
   const instructions = [];
-  const input = text
+  let input = text
     .replace(
-      /\[(感情|演技)[:：]([^\[\]\r\n]*)\]|（([^（）\r\n]*)）/g,
+      new RegExp(`${SQUARE_CUE.source}|（([^（）\\r\\n]*)）`, "g"),
       (tag, squareKind, squareRaw, roundRaw) => {
         let kind = squareKind;
         let raw = squareRaw;
@@ -41,14 +79,14 @@ export function parseDelivery(text) {
           } else {
             raw = roundRaw.trim();
             // Only known shorthand is special; ordinary parenthetical dialogue stays spoken.
-            if (!Object.hasOwn(DELIVERY_EMOJI, raw)) return tag;
+            if (!Object.hasOwn(cues, raw)) return tag;
             kind = "感情";
           }
         }
         const value = raw.trim();
         if (!value || [...value].length > 100)
           throw new Error("感情・演技指示は1～100文字で指定してください");
-        if (Object.hasOwn(DELIVERY_EMOJI, value)) return DELIVERY_EMOJI[value];
+        if (Object.hasOwn(cues, value)) return cues[value];
         // Arbitrary descriptions affect the whole utterance's caption. They do not
         // split speech or replace the character's base identity / seed.
         instructions.push(`${kind}: ${value.replace(/[。．.\s]+$/u, "")}`);
@@ -56,8 +94,11 @@ export function parseDelivery(text) {
       },
     )
     .trim();
-  if (/(?:\[|（)\s*(?:感情|演技)[:：]/.test(input))
+  if (/(?:\[|［|（)\s*(?:感情|演技)[:：]/.test(input))
     throw new Error("感情・演技指示の閉じカッコを確認してください");
+  // Drama 3 learned its cues in half-width brackets; speech.cpp passes the
+  // text to it as it is.
+  if (drama) input = input.replace(/［([^［］\r\n]*)］/g, "[$1]");
   if (!input) throw new Error("読み上げる本文がありません");
   // Joined with "/", as the voice description and the direction are.
   const caption = instructions.filter(Boolean).join("/");
