@@ -835,3 +835,65 @@ test("cancelled restoration never leaves running progress and Irodori does not r
   await refs.prepare(p);
   assert.equal(refs.progress(p), null);
 });
+
+test("a reference's words are saved with it and go with each upload, a restored one too", async (t) => {
+  const dir = temp(t),
+    names = new Set(["none"]),
+    forms = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (init.method === "POST") {
+      forms.push(
+        Object.fromEntries([...init.body].filter(([k]) => k !== "file")),
+      );
+      names.add(init.body.get("name"));
+      return Response.json({ held: {} });
+    }
+    return Response.json({ data: [info([...names])] });
+  };
+  let refs = new ReferenceVoices(fetchImpl, dir);
+  await refs.register({
+    provider,
+    voiceId: "spoken",
+    wav: mockWav(),
+    transcript: "こんにちは。",
+  });
+  await refs.register({
+    provider,
+    voiceId: "silent",
+    wav: mockWav(0.2),
+    wait: true,
+  });
+  await refs.close();
+  const ledger = JSON.parse(readFileSync(join(dir, "reference-voices.json")));
+  assert.equal(ledger.voices.spoken.transcript, "こんにちは。");
+  assert.ok(!("transcript" in ledger.voices.silent));
+  names.delete("spoken");
+  names.delete("silent");
+  refs = new ReferenceVoices(fetchImpl, dir);
+  t.after(() => refs.close());
+  await refs.prepare(provider);
+  assert.deepEqual(forms, [
+    { name: "spoken", transcript: "こんにちは。" },
+    { name: "silent" },
+    { name: "spoken", transcript: "こんにちは。" },
+    { name: "silent" },
+  ]);
+  // Irodori's own server is sent no such field.
+  const irodori = [];
+  await uploadVoice(
+    { ...provider, type: "irodori" },
+    "spoken",
+    mockWav(),
+    async (_url, init) => {
+      irodori.push([...init.body.keys()]);
+      return Response.json({ id: "spoken" }, { status: 201 });
+    },
+    undefined,
+    "こんにちは。",
+  );
+  assert.deepEqual(irodori, [["file", "voice_id"]]);
+  // A ledger whose words are not a line is refused.
+  ledger.voices.spoken.transcript = "<b>";
+  writeFileSync(join(dir, "reference-voices.json"), JSON.stringify(ledger));
+  assert.throws(() => new ReferenceStore(dir).read(), /保存台帳が不正/);
+});

@@ -105,6 +105,13 @@ export const JOIN_HINTS = [
   "ヒント：`（演技:震える声で）` のように書くと、自由な言葉で演技を指示できます。詳しくは `/bridge help topic:感情`",
   "ヒント：`（間）` や ⏸️ で間を空け、`（囁き）` や 👂 で小声にできます。詳しくは `/bridge help topic:感情`",
 ];
+// The same for Drama 3, which takes no emoji but a cue in square brackets
+// where it stands.
+export const DRAMA_JOIN_HINTS = [
+  "ヒント：セリフに `（怒り）` のように書くと、感情を込めて読みます。詳しくは `/bridge help topic:感情`",
+  "ヒント：`（演技:震える声で）` のように書くと、自由な言葉で演技を指示できます。詳しくは `/bridge help topic:感情`",
+  "ヒント：`（笑い）` や `[ため息]` を、セリフの好きな位置に入れられます。詳しくは `/bridge help topic:感情`",
+];
 const voicedHint = (name) =>
   `試しに **${name}** として \`（喜び）こんにちは！\` のように、感情を付けて発言してみてください。書き方は \`/bridge help topic:感情\``;
 
@@ -137,9 +144,16 @@ export const inviteUrl = (clientId) =>
   `https://discord.com/oauth2/authorize?client_id=${clientId}&scope=bot+applications.commands&permissions=3247104`;
 
 export class MiniDiscord {
-  // tts() gives { status, error } of the bundled speech.cpp.
-  constructor({ app, tts, log = () => {}, pairingPollMs = 1000 }) {
-    Object.assign(this, { app, tts, log });
+  // tts() gives { status, error } of the bundled speech.cpp. family is its
+  // model's, as voiceConstraints() gives it: help, hints and the list follow it.
+  constructor({
+    app,
+    tts,
+    family = null,
+    log = () => {},
+    pairingPollMs = 1000,
+  }) {
+    Object.assign(this, { app, tts, family, log });
     this.engine = app.engine;
     this.store = app.store;
     this.started = Date.now();
@@ -458,12 +472,17 @@ export class MiniDiscord {
               ]
             : []),
           "声の登録：VTTのチャットで `（ブリッジ声登録）声の説明` と発言します。説明を省いて `（ブリッジ声登録）` だけにすると、ここに「声を作る」ボタンを出します。",
-          JOIN_HINTS[this.hints++ % JOIN_HINTS.length],
+          this.hint(),
           "使い方：`/bridge help`　声の一覧：`/bridge list`",
         ].join("\n"),
       ),
     );
     void this.announcePairings();
+  }
+  // The hints take turns, one at each /bridge join.
+  hint() {
+    const hints = this.family === "drama3" ? DRAMA_JOIN_HINTS : JOIN_HINTS;
+    return hints[this.hints++ % hints.length];
   }
   async leave(i) {
     await i.deferReply();
@@ -504,12 +523,16 @@ export class MiniDiscord {
     const lines = entries.map(({ character, voice }) => {
       const name = `**${cut(safe(oneLine(character.displayName)), LIST_NAME)}**`;
       if (!voice) return `${name}：声なし`;
-      const notes = [
-        `速度${voice.speed}`,
-        ...(voice.emotionBoost ? ["感情ブースト"] : []),
-      ];
+      // Drama 3 uses neither the speed nor the boost.
+      const notes =
+        this.family === "drama3"
+          ? []
+          : [
+              `速度${voice.speed}`,
+              ...(voice.emotionBoost ? ["感情ブースト"] : []),
+            ];
       const caption = oneLine(voice.caption ?? "");
-      return `${name}（${notes.join("・")}）：${caption ? cut(safe(caption), LIST_CAPTION) : "説明なし"}`;
+      return `${name}${notes.length ? `（${notes.join("・")}）` : ""}：${caption ? cut(safe(caption), LIST_CAPTION) : "説明なし"}`;
     });
     return plain(
       [
@@ -687,9 +710,12 @@ export class MiniDiscord {
         else if (sub === "list") await this.list(i);
         else if (sub === "help")
           await i.reply(
-            plain(helpText(i.options.getString("topic") ?? undefined), {
-              flags: EPHEMERAL,
-            }),
+            plain(
+              helpText(i.options.getString("topic") ?? undefined, {
+                family: this.family,
+              }),
+              { flags: EPHEMERAL },
+            ),
           );
         else if (sub === "voice") {
           await i.deferReply({ flags: EPHEMERAL });

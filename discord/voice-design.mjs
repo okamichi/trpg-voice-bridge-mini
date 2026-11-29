@@ -1,5 +1,5 @@
 import { currentVoiceConstraints } from "../src/voice-constraints.mjs";
-import { check, hash, voiceSchema } from "../src/contracts.mjs";
+import { check, hash, sampleText, voiceSchema } from "../src/contracts.mjs";
 import { AUDIO_LIMIT } from "../src/provider.mjs";
 import { encodeOggOpus, loadOpus } from "../src/audio-format.mjs";
 
@@ -30,6 +30,9 @@ const safe = (value) =>
   String(value)
     .replace(/[\\`*_~|<>@]/g, "")
     .slice(0, 1000);
+const DEFAULT_SAMPLE = "これからこの声でお話しします。";
+// Drama 3 takes a voice, a seed and the text, the description at its head.
+const drama = (s) => s.constraints?.family === "drama3";
 
 // The bot and Engine live in the same process. Only Discord UI events cross
 // the network; neither a public Bridge URL nor an interaction webhook is used.
@@ -108,9 +111,13 @@ export class VoiceDesign {
             ),
           ],
     };
-    if (s.voice.emotionBoost) data.content += "\n感情ブースト：オン";
+    if (s.voice.emotionBoost && !drama(s))
+      data.content += "\n感情ブースト：オン";
     if (s.constraints?.fixedSteps != null)
       data.content += "\nSmall-MF：4ステップ固定・CFGは使用しません。";
+    if (drama(s))
+      data.content +=
+        "\nDrama 3：速度・ステップ数・CFG・感情ブーストは使いません。";
     if (!s.done && s.audioStatus)
       data.content += `\n\n**${s.audioStatus}**\n受付：<t:${Math.floor(s.audioStarted / 1000)}:R>`;
     if (replaceAudio || s.done) {
@@ -145,13 +152,16 @@ export class VoiceDesign {
       "声デザイン用チャンネルを設定してください",
       409,
     );
+    // A voice remade from one saved before starts from the line it was heard
+    // with; the line is the form's own until the voice is confirmed.
+    const { sample, ...voice } = structuredClone(task.voice);
     const s = {
       task,
       valid,
       guildId: config.guildId,
       channelId: config.channelId,
-      voice: structuredClone(task.voice),
-      sample: "これからこの声でお話しします。",
+      voice,
+      sample: sample ?? DEFAULT_SAMPLE,
       version: 0,
       candidate: 0,
       busy: true,
@@ -306,9 +316,14 @@ export class VoiceDesign {
       this.engine.options.fetchImpl,
     );
   }
+  basicFields(s) {
+    return drama(s) ? basic.filter(([key]) => key !== "speed") : basic;
+  }
   advancedFields(s) {
     const fields =
-      s.constraints?.fixedSteps != null ? advanced.slice(0, 1) : advanced;
+      s.constraints?.fixedSteps != null || drama(s)
+        ? advanced.slice(0, 1)
+        : advanced;
     // A form holds five fields at most: the boost shows only where the keys
     // shown are chosen, as Mini chooses them without the step count.
     return this.advancedKeys
@@ -319,41 +334,43 @@ export class VoiceDesign {
     return {
       custom_id: this.id(s, `${kind}Save`),
       title: kind === "basic" ? "声の基本設定" : "声の詳細設定",
-      components: (kind === "basic" ? basic : this.advancedFields(s)).map(
-        ([key, label, max_length]) =>
-          key === "emotionBoost"
-            ? {
-                type: 18,
-                label,
-                description:
-                  "オンにすると演技や感情の指示が効きやすくなります。登録した声から少し離れることがあります。",
-                component: {
-                  type: 3,
-                  custom_id: key,
-                  options: [
-                    { label: "オフ", value: "off", default: !s.voice[key] },
-                    { label: "オン", value: "on", default: !!s.voice[key] },
-                  ],
-                },
-              }
-            : row({
-                type: 4,
+      components: (kind === "basic"
+        ? this.basicFields(s)
+        : this.advancedFields(s)
+      ).map(([key, label, max_length]) =>
+        key === "emotionBoost"
+          ? {
+              type: 18,
+              label,
+              description:
+                "オンにすると演技や感情の指示が効きやすくなります。登録した声から少し離れることがあります。",
+              component: {
+                type: 3,
                 custom_id: key,
-                label,
-                style: key === "caption" ? 2 : 1,
-                required: !key.startsWith("cfg") && key !== "caption",
-                max_length,
-                value: String(
-                  key === "sample" ? s.sample : (s.voice[key] ?? ""),
-                ),
-              }),
+                options: [
+                  { label: "オフ", value: "off", default: !s.voice[key] },
+                  { label: "オン", value: "on", default: !!s.voice[key] },
+                ],
+              },
+            }
+          : row({
+              type: 4,
+              custom_id: key,
+              label,
+              style: key === "caption" ? 2 : 1,
+              required: !key.startsWith("cfg") && key !== "caption",
+              max_length,
+              value: String(key === "sample" ? s.sample : (s.voice[key] ?? "")),
+            }),
       ),
     };
   }
   edit(s, interaction, kind) {
     const voice = structuredClone(s.voice);
     let sample = s.sample;
-    for (const [key] of kind === "basic" ? basic : this.advancedFields(s)) {
+    for (const [key] of kind === "basic"
+      ? this.basicFields(s)
+      : this.advancedFields(s)) {
       if (key === "emotionBoost") {
         // Off is no key at all, as a voice made without the boost has none.
         if (interaction.fields.getStringSelectValues(key)[0] === "on")
@@ -378,10 +395,7 @@ export class VoiceDesign {
       } else voice[key] = value;
     }
     voiceSchema(voice);
-    check(
-      sample.trim() && [...sample].length <= 500 && !/[<>\u0000]/.test(sample),
-      "試聴セリフが不正です",
-    );
+    check(sampleText(sample), "試聴セリフが不正です");
     if (hash(voice) === hash(s.voice) && sample === s.sample) return;
     s.voice = voice;
     s.sample = sample;
@@ -510,6 +524,9 @@ export class VoiceDesign {
             409,
           );
           s.task.voice = structuredClone(s.voice);
+          // The voice keeps the line it was heard with: a voice made from a
+          // description registers this recording, whose words these are.
+          s.task.voice.sample = s.sample;
           if (s.constraints?.fixedSteps != null) {
             s.task.voice.steps = 4;
             for (const key of [
@@ -532,10 +549,11 @@ export class VoiceDesign {
           );
           await this.generate(s);
         } else if (["basicSave", "advancedSave"].includes(action)) {
-          const previousSteps = s.constraints?.fixedSteps;
+          const previous = s.constraints;
           await this.refreshConstraints(s);
           check(
-            previousSteps === s.constraints.fixedSteps,
+            previous?.fixedSteps === s.constraints.fixedSteps &&
+              previous?.family === s.constraints.family,
             "TTSモデルが変更されました。設定フォームを開き直してください",
             409,
           );

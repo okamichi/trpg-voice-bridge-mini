@@ -8,6 +8,7 @@ import { forgetRooms, identify } from "./identity.mjs";
 import { MiniDiscord } from "./discord.mjs";
 import { VoiceTidy, forgetVoiceless } from "./voices.mjs";
 import { shapeSynthesis } from "./synthesis.mjs";
+import { shapeVoiceUpload } from "./voice-file.mjs";
 
 // A new data directory starts from this. Chat registration is always on, and
 // there is no Player to publish text to. With a reference voice, a line's
@@ -33,12 +34,18 @@ export function miniConfig(ttsPort) {
 }
 
 // Bridge's Engine, Collector API and Discord Bot without any web page.
-// tts() gives { status, error } of the bundled speech.cpp.
+// tts() gives { status, error } of the bundled speech.cpp. speech is its CPU
+// build as [program, ...args] and model the GGUF it serves, with which a voice
+// file is made for a model that takes one (mini/voice-file.mjs). family is
+// that model's, as voiceConstraints() gives it, for what Discord is told.
 export function createMini({
   dataDir,
   localOrigin,
   ttsPort = 18088,
   steps,
+  speech,
+  model,
+  family = null,
   tts,
   providerOptions = {},
   createBotImpl = createBot,
@@ -58,7 +65,10 @@ export function createMini({
     initial: miniConfig(ttsPort),
     providerOptions: {
       ...providerOptions,
-      fetchImpl: shapeSynthesis(providerOptions.fetchImpl ?? fetch, steps),
+      fetchImpl: shapeVoiceUpload(
+        shapeSynthesis(providerOptions.fetchImpl ?? fetch, steps),
+        { speech, model, tmpDir: join(dataDir, "tmp") },
+      ),
       identify: (event, store) => {
         const named = identify(event, store);
         return discord ? discord.chatCommand(named) : named;
@@ -92,7 +102,7 @@ export function createMini({
     });
   forgetRooms(app.store);
   forgetVoiceless(app.store);
-  discord = new MiniDiscord({ app, tts, log, pairingPollMs });
+  discord = new MiniDiscord({ app, tts, family, log, pairingPollMs });
   discord.extension = extension;
   // Replaces the extension's designer, which follows Bridge's admin setting.
   app.engine.chatVoices.designer = discord.designer;

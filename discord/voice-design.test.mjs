@@ -649,3 +649,95 @@ test("a design heard with a reference keeps it on confirmation; a voice made fro
   );
   assert.equal(saved.voiceId, "ref-27");
 });
+
+test("for Drama 3 the basic settings leave out the speed and the advanced ones keep the seed alone", () => {
+  const design = Object.create(VoiceDesign.prototype);
+  design.advancedKeys = [
+    "seed",
+    "cfgScaleText",
+    "cfgScaleCaption",
+    "cfgScaleSpeaker",
+    "emotionBoost",
+  ];
+  const s = {
+    task: { job: { id: "d3" }, character: { displayName: "メリッサ" } },
+    version: 0,
+    candidate: 1,
+    notice: "",
+    constraints: { fixedSteps: null, cfg: false, family: "drama3" },
+    voice: {
+      id: "v",
+      name: "声",
+      provider: "irodori-local",
+      voiceId: "none",
+      caption: "明るい声",
+      seed: "1",
+      steps: 20,
+      speed: 1,
+      emotionBoost: true,
+    },
+    sample: "こんにちは",
+  };
+  const ids = (kind) =>
+    design
+      .modal(s, kind)
+      .components.map((r) => (r.components?.[0] ?? r.component).custom_id);
+  assert.deepEqual(ids("basic"), ["name", "caption", "sample"]);
+  assert.deepEqual(ids("advanced"), ["seed"]);
+  const content = design.payload(s).content;
+  assert.match(
+    content,
+    /Drama 3：速度・ステップ数・CFG・感情ブーストは使いません/,
+  );
+  assert.doesNotMatch(content, /感情ブースト：オン/);
+  design.edit(
+    s,
+    {
+      fields: {
+        getTextInputValue: (key) =>
+          ({ name: "声", caption: "低い声", sample: "はじめまして。" })[key],
+      },
+    },
+    "basic",
+  );
+  assert.equal(s.voice.caption, "低い声");
+  assert.equal(s.voice.speed, 1);
+  assert.equal(s.sample, "はじめまして。");
+  // Irodori keeps all four basic settings.
+  s.constraints = { fixedSteps: null, cfg: true, family: "irodori-tts" };
+  assert.deepEqual(ids("basic"), ["name", "caption", "speed", "sample"]);
+});
+
+test("a confirmed voice keeps the line it was heard with, and its new reference keeps the words", async (t) => {
+  const f = setup(t),
+    s = await f.ready(f.send().orderId);
+  await f.act(s, "basicSave", {
+    fields: {
+      name: "渋い声",
+      caption: "低い声",
+      speed: "1",
+      sample: "お待たせしました。",
+    },
+  });
+  await f.act(s, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  const saved = f.store.config.voiceProfiles.find(
+    (v) => v.id === f.store.config.characters[0].voiceProfileId,
+  );
+  assert.equal(saved.sample, "お待たせしました。");
+  const ledger = f.engine.references.store.read();
+  assert.equal(ledger.voices[saved.voiceId].transcript, "お待たせしました。");
+  // Remaking it starts from that line.
+  const character = f.store.config.characters[0];
+  const { orderId } = f.engine.chatVoices.design(
+    character,
+    {
+      run: (task, valid) => f.design.open(task, valid),
+    },
+    { base: saved },
+  );
+  const again = await f.ready(orderId);
+  assert.equal(again.sample, "お待たせしました。");
+  assert.ok(!("sample" in again.voice));
+  await f.act(again, "cancel");
+});

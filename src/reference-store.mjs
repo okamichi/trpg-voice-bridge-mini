@@ -10,7 +10,7 @@ import {
   linkSync,
 } from "node:fs";
 import { join } from "node:path";
-import { check } from "./contracts.mjs";
+import { check, sampleText } from "./contracts.mjs";
 import { inspectWav, AUDIO_LIMIT } from "./provider.mjs";
 
 export const referenceId = (id) =>
@@ -53,7 +53,8 @@ export class ReferenceStore {
             /^[a-f0-9]{64}$/.test(item.sha256) &&
             item.targets &&
             typeof item.targets === "object" &&
-            !Array.isArray(item.targets),
+            !Array.isArray(item.targets) &&
+            (item.transcript === undefined || sampleText(item.transcript)),
           "参照音声の保存台帳が不正です",
           500,
         );
@@ -155,9 +156,15 @@ export class ReferenceStore {
   entries() {
     return this.scan().entries;
   }
-  save(id, wav) {
+  // transcript, when given, is the words the recording says, which Drama 3
+  // needs beside it whenever the voice is registered again.
+  save(id, wav, transcript) {
     check(referenceId(id), "参照音声IDが不正です");
     inspectWav(wav);
+    check(
+      transcript === undefined || sampleText(transcript),
+      "参照音声の読み上げ文が不正です",
+    );
     const data = this.read(),
       sha256 = digest(wav);
     const existing = Object.hasOwn(data.voices, id) ? data.voices[id] : null;
@@ -170,6 +177,11 @@ export class ReferenceStore {
       409,
     );
     if (existing) {
+      // The same recording saved again may bring the words it lacked.
+      if (transcript !== undefined && existing.transcript === undefined) {
+        existing.transcript = transcript;
+        this.write(data);
+      }
       return;
     }
     const path = join(this.dir, `${id}.wav`);
@@ -194,7 +206,11 @@ export class ReferenceStore {
         if (e.code !== "ENOENT") throw e;
       }
     }
-    put(data.voices, id, { sha256, targets: {} });
+    put(data.voices, id, {
+      sha256,
+      targets: {},
+      ...(transcript === undefined ? {} : { transcript }),
+    });
     this.write(data);
     return createdFile ? { id, sha256 } : undefined;
   }

@@ -108,6 +108,14 @@ test("first command registers exact preview, publishes fresh sequence and persis
   assert.equal(voice.voiceId, a.uploads[0].id);
   assert.equal(a.calls.length, 1);
   assert.equal(a.calls[0].input, VOICE_CONFIRMATION);
+  // The voice keeps the line it was heard with, and its reference the words.
+  assert.equal(voice.sample, VOICE_CONFIRMATION);
+  assert.equal(
+    JSON.parse(readFileSync(join(a.store.dir, "reference-voices.json"))).voices[
+      voice.voiceId
+    ].transcript,
+    VOICE_CONFIRMATION,
+  );
   const ready = notifications.filter((n) => n.type === "audio.ready");
   assert.equal(ready.length, 1);
   assert.ok(ready[0].orderSeq > baseline);

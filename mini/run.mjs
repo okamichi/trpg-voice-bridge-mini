@@ -1,15 +1,21 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { exposed, platformBackends } from "../src/runtime/settings.mjs";
 import { SpeechRuntime } from "../src/runtime/speech.mjs";
 import { checkDataDir, probePort } from "../src/runtime/startup.mjs";
+import { speechModel } from "../src/tts-api.mjs";
+import { modelFamily } from "../src/voice-constraints.mjs";
 import { createMini } from "./app.mjs";
 import { inviteUrl } from "./discord.mjs";
 import { MINI_STEPS } from "./model.mjs";
 
 const TOKEN_ENV = "TRPG_VOICE_BRIDGE_DISCORD_TOKEN";
+// SpeechRuntime's default wait suits Irodori's 0.9 GB. A model of tens of
+// gigabytes, such as Drama 3's 22 GB, read from an external disk, takes longer.
+const LARGE_MODEL_BYTES = 5 * 1024 ** 3;
+const LARGE_MODEL_STARTUP_MS = 600000;
 
 const port = (value, fallback, label) => {
   if (value === undefined) return fallback;
@@ -96,9 +102,12 @@ export async function runMini({
     !backends.includes(values["tts-backend"])
   )
     throw exposed(`--tts-backend は${backends.join("、")}から指定してください`);
+  let modelBytes;
   try {
-    if (!statSync(place.model).isFile()) throw Error();
+    const stat = statSync(place.model);
+    if (!stat.isFile()) throw Error();
     accessSync(place.model, constants.R_OK);
+    modelBytes = stat.size;
   } catch {
     throw exposed(
       `音声モデルが見つかりません（${place.model}）。${place.modelHint}`,
@@ -118,6 +127,9 @@ export async function runMini({
       backends,
       overrides: { mode: "bundled", model: place.model, ttsPort, backend },
       restoreReferences: false,
+      ...(modelBytes > LARGE_MODEL_BYTES
+        ? { startupTimeout: LARGE_MODEL_STARTUP_MS }
+        : {}),
     });
     await created.acquire();
     return created;
@@ -168,11 +180,32 @@ export async function runMini({
     if (runtime.status !== "ready")
       throw exposed(`内蔵TTSを開始できませんでした。${runtime.error}`);
     runtime.onFatal = signal;
+    // The model is the one speech.cpp was started with. Without an answer,
+    // Discord is told what suits Irodori; synthesis reports its own errors.
+    let family = null;
+    try {
+      family = modelFamily(
+        await speechModel(runtime.provider({}), runtime.fetch),
+      );
+    } catch {
+      /* Irodori's texts */
+    }
+    if (family === "drama3" && values.steps !== undefined)
+      console.log("--steps はDrama 3では使われません。");
 
     mini = createMini({
       dataDir,
       ttsPort,
       steps,
+      // The CPU build on every platform: a voice file is made on the CPU.
+      speech: [
+        join(
+          place.speechDir,
+          `speech${process.platform === "win32" ? ".exe" : ""}`,
+        ),
+      ],
+      model: place.model,
+      family,
       localOrigin: `http://127.0.0.1:${bridgePort}`,
       tts: () => ({ status: runtime.status, error: runtime.error }),
       providerOptions: {

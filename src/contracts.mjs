@@ -108,6 +108,13 @@ export const eventKey = (e) =>
     e.source.messageId,
     e.source.revision,
   ]);
+// A line a voice is heard with, as the voice design form takes it: the sample
+// a voice is made from and, for its reference, the words that recording says.
+export const sampleText = (x) =>
+  typeof x === "string" &&
+  x.trim().length > 0 &&
+  [...x].length <= 500 &&
+  !/[<>\u0000-\u001f\u007f]/.test(x);
 export function voiceSchema(v) {
   check(v && typeof v === "object" && !Array.isArray(v), "声の設定が必要です");
   const supported = [
@@ -124,11 +131,15 @@ export function voiceSchema(v) {
     "cfgScaleSpeaker",
     // Mini's 感情ブースト. A voice without it holds no such key.
     "emotionBoost",
+    // The line the voice was last heard with when it was made. A voice made
+    // before this key holds none.
+    "sample",
   ];
   check(
     Object.keys(v).every((k) => supported.includes(k)),
     "未対応の音声パラメーターです",
   );
+  check(v.sample === undefined || sampleText(v.sample), "試聴セリフが不正です");
   check(
     v.emotionBoost === undefined || v.emotionBoost === true,
     "感情ブーストの設定が不正です",
