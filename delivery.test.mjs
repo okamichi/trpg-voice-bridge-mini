@@ -75,9 +75,31 @@ test("for Drama 3, shorthand becomes its tag in place; free cues still go to the
       },
     ),
     {
-      input: "[笑い]ふふ。[怒りを込めて]やめて！（本当に？）",
-      caption: "演技: 震える声で",
+      input: "[笑い]ふふ。[怒りを込めて]やめて！[本当に？]",
+      caption: "震える声で",
     },
+  );
+  // Any other parenthesis is a cue where it stands, its brackets dropped;
+  // Irodori speaks it. Free cues join with "、", without labels.
+  assert.deepEqual(
+    parseDelivery("（元気そうに）こんにちは！（小声[で]）ね。（）", {
+      family: "drama3",
+    }),
+    { input: "[元気そうに]こんにちは！[小声で]ね。（）", caption: "" },
+  );
+  assert.equal(
+    parseDelivery("（元気そうに）こんにちは！").input,
+    "（元気そうに）こんにちは！",
+  );
+  assert.equal(
+    parseDelivery(`（${"あ".repeat(101)}）はい。`, { family: "drama3" }).input,
+    `（${"あ".repeat(101)}）はい。`,
+  );
+  assert.equal(
+    parseDelivery("（演技：震えて）（感情：わくわく）ね。", {
+      family: "drama3",
+    }).caption,
+    "震えて、わくわく",
   );
   assert.equal(
     parseDelivery("（囁き）（小声）（ささやき）ね。", { family: "drama3" })

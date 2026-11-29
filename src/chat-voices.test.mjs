@@ -6,7 +6,11 @@ import { join } from "node:path";
 import { createApp } from "./http.mjs";
 import { Store, initialConfig } from "./store.mjs";
 import { mockWav } from "./provider.mjs";
-import { VOICE_CONFIRMATION } from "./voice-defaults.mjs";
+import {
+  DRAMA_VOICE_CONFIRMATION,
+  VOICE_CONFIRMATION,
+  voiceConfirmation,
+} from "./voice-defaults.mjs";
 const source = { adapter: "fixture", instanceId: "test", contextId: "room" };
 const register = "（ブリッジ声登録）透き通る女性の声";
 const remove = "（ブリッジ声削除）";
@@ -395,4 +399,11 @@ test("generation queue limit includes registrations and stalled jobs expire with
     t.mock.timers.reset();
     a.engine.busy = false;
   }
+});
+
+test("a voice is first heard with its model's confirmation: Drama 3's has a greeting's exclamations", () => {
+  assert.equal(voiceConfirmation("drama3"), DRAMA_VOICE_CONFIRMATION);
+  assert.match(DRAMA_VOICE_CONFIRMATION, /！/);
+  for (const family of ["irodori-tts", null])
+    assert.equal(voiceConfirmation(family), VOICE_CONFIRMATION);
 });

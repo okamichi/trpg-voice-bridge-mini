@@ -60,8 +60,9 @@ export const DELIVERY_DRAMA_TAGS = Object.freeze({
 export const SQUARE_CUE = /[\[［](感情|演技)[:：]([^\[\]［］\r\n]*)[\]］]/;
 
 // family is the model's, as voiceConstraints() gives it: Drama 3 gets its
-// tags in place of the emoji, and a full-width ［…］ as the […] it reads as
-// a cue. Both tables hold the same shorthand.
+// tags in place of the emoji, any other （…） and a full-width ［…］ as the
+// […] it reads as a cue, and its caption without labels, joined with "、".
+// Both tables hold the same shorthand.
 export function parseDelivery(text, { family } = {}) {
   const drama = family === "drama3";
   const cues = drama ? DELIVERY_DRAMA_TAGS : DELIVERY_EMOJI;
@@ -78,8 +79,13 @@ export function parseDelivery(text, { family } = {}) {
             [, kind, raw] = explicit;
           } else {
             raw = roundRaw.trim();
-            // Only known shorthand is special; ordinary parenthetical dialogue stays spoken.
-            if (!Object.hasOwn(cues, raw)) return tag;
+            // Only known shorthand is special; ordinary parenthetical dialogue
+            // stays spoken. Drama 3 reads any cue in square brackets where it
+            // stands, so for it every other parenthesis becomes one.
+            if (!Object.hasOwn(cues, raw)) {
+              const cue = raw.replace(/[\[\]［］]/g, "").trim();
+              return drama && cue && [...cue].length <= 100 ? `[${cue}]` : tag;
+            }
             kind = "感情";
           }
         }
@@ -88,8 +94,10 @@ export function parseDelivery(text, { family } = {}) {
           throw new Error("感情・演技指示は1～100文字で指定してください");
         if (Object.hasOwn(cues, value)) return cues[value];
         // Arbitrary descriptions affect the whole utterance's caption. They do not
-        // split speech or replace the character's base identity / seed.
-        instructions.push(`${kind}: ${value.replace(/[。．.\s]+$/u, "")}`);
+        // split speech or replace the character's base identity / seed. Drama 3
+        // reads the caption as a cue, which goes without the label.
+        const words = value.replace(/[。．.\s]+$/u, "");
+        instructions.push(drama ? words : `${kind}: ${words}`);
         return "";
       },
     )
@@ -101,7 +109,7 @@ export function parseDelivery(text, { family } = {}) {
   if (drama) input = input.replace(/［([^［］\r\n]*)］/g, "[$1]");
   if (!input) throw new Error("読み上げる本文がありません");
   // Joined with "/", as the voice description and the direction are.
-  const caption = instructions.filter(Boolean).join("/");
+  const caption = instructions.filter(Boolean).join(drama ? "、" : "/");
   if ([...caption].length > 200)
     throw new Error("発言の演技指示は合計200文字以下にしてください");
   return { input, caption };

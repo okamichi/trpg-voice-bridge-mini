@@ -1,6 +1,7 @@
 import { currentVoiceConstraints } from "../src/voice-constraints.mjs";
 import { check, hash, sampleText, voiceSchema } from "../src/contracts.mjs";
-import { AUDIO_LIMIT } from "../src/provider.mjs";
+import { AUDIO_LIMIT, hasReferenceVoice } from "../src/provider.mjs";
+import { DRAMA_VOICE_CONFIRMATION } from "../src/voice-defaults.mjs";
 import { encodeOggOpus, loadOpus } from "../src/audio-format.mjs";
 
 const row = (...components) => ({ type: 1, components });
@@ -118,6 +119,11 @@ export class VoiceDesign {
     if (drama(s))
       data.content +=
         "\nDrama 3：速度・ステップ数・CFG・感情ブーストは使いません。";
+    // Without a reference, what is heard last becomes the voice's reference,
+    // whose way of speaking Drama 3 gives every line.
+    if (drama(s) && !hasReferenceVoice(s.voice.voiceId))
+      data.content +=
+        "\n最後に試聴した話し方が、この声の話し方になります。抑揚のあるセリフで試聴してください。";
     if (!s.done && s.audioStatus)
       data.content += `\n\n**${s.audioStatus}**\n受付：<t:${Math.floor(s.audioStarted / 1000)}:R>`;
     if (replaceAudio || s.done) {
@@ -162,6 +168,9 @@ export class VoiceDesign {
       channelId: config.channelId,
       voice,
       sample: sample ?? DEFAULT_SAMPLE,
+      // A voice without a saved line starts from the model's, chosen once the
+      // model is known, until the line is edited.
+      defaultSample: sample == null,
       version: 0,
       candidate: 0,
       busy: true,
@@ -253,6 +262,8 @@ export class VoiceDesign {
     this.engine.notify("characters.changed");
     try {
       await this.refreshConstraints(s);
+      if (s.defaultSample)
+        s.sample = drama(s) ? DRAMA_VOICE_CONFIRMATION : DEFAULT_SAMPLE;
 
       await this.publish(s, true);
       this.validate(s);
@@ -397,6 +408,7 @@ export class VoiceDesign {
     voiceSchema(voice);
     check(sampleText(sample), "試聴セリフが不正です");
     if (hash(voice) === hash(s.voice) && sample === s.sample) return;
+    if (sample !== s.sample) s.defaultSample = false;
     s.voice = voice;
     s.sample = sample;
     this.dirty(s);

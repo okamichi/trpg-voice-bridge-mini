@@ -255,17 +255,17 @@ test("Drama 3 gets the description at the head of the text and none of Irodori's
   // With a reference, the direction replaces the description, as for Irodori.
   assert.equal(
     sent("（演技：悲しそうに）私、今ひとりなの...。", "明るい声").input,
-    "[演技: 悲しそうに] 私、今ひとりなの...。",
+    "[悲しそうに] 私、今ひとりなの...。",
   );
-  // Without one, both go, joined with a slash.
+  // Without one, both go, joined with "、".
   assert.equal(
     sent("（演技：悲しそうに）私、今ひとりなの...。", "明るい声。", "none")
       .input,
-    "[明るい声/演技: 悲しそうに] 私、今ひとりなの...。",
+    "[明るい声、悲しそうに] 私、今ひとりなの...。",
   );
   assert.equal(
     sent("（演技:小声で）待って。", "落ち着いた声", "none", "prepend").input,
-    "[演技: 小声で/落ち着いた声] 待って。",
+    "[小声で、落ち着いた声] 待って。",
   );
   // Shorthand becomes Drama 3's tag where it stands.
   assert.equal(
@@ -284,7 +284,7 @@ test("Drama 3 gets the description at the head of the text and none of Irodori's
   );
   assert.equal(
     sent("［演技：囁くように］ねえ。", "明るい声").input,
-    "[演技: 囁くように] ねえ。",
+    "[囁くように] ねえ。",
   );
   assert.equal(sent("はい。", "  ").input, "はい。");
 });

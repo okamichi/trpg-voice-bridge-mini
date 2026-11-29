@@ -103,7 +103,8 @@ function direct(text, v, deliveryCaptionMode, family) {
   );
   const delivery = parseDelivery(text, { family });
   // The voice description and the line's direction are joined with "/",
-  // which listening chose over sentences and labels.
+  // which listening chose over sentences and labels; Drama 3 reads them as
+  // one cue, a Japanese phrase, and gets "、".
   const instruction = delivery.caption;
   const hasReference = hasReferenceVoice(v.voiceId);
   // Without a direction the saved description goes as it is, so a voice keeps
@@ -118,7 +119,7 @@ function direct(text, v, deliveryCaptionMode, family) {
         )
           .map((part) => part.trim().replace(/[。．.\s]+$/u, ""))
           .filter(Boolean)
-          .join("/");
+          .join(family === "drama3" ? "、" : "/");
   check(caption.length <= 1000, "演技指示込みのcaptionは1000文字までです");
   return { input: delivery.input, caption, hasReference };
 }

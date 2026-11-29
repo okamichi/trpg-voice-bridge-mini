@@ -109,7 +109,7 @@ export const JOIN_HINTS = [
 // where it stands.
 export const DRAMA_JOIN_HINTS = [
   "ヒント：セリフに `（怒り）` のように書くと、感情を込めて読みます。詳しくは `/bridge help topic:感情`",
-  "ヒント：`（演技:震える声で）` のように書くと、自由な言葉で演技を指示できます。詳しくは `/bridge help topic:感情`",
+  "ヒント：`（震える声で）` のように、丸カッコに自由な言葉で演技を書けます。書いた位置から効きます。詳しくは `/bridge help topic:感情`",
   "ヒント：`（笑い）` や `[ため息]` を、セリフの好きな位置に入れられます。詳しくは `/bridge help topic:感情`",
 ];
 const voicedHint = (name) =>
