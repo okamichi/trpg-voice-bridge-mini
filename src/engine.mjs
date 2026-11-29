@@ -254,6 +254,19 @@ export class Engine extends EventEmitter {
       };
     }
     this.consumeInput();
+    // A line too long to read is only its first characters. It is neither
+    // spoken nor taken as a chat command; whoever reads along may say so.
+    // It is an event of its own, not a notification, so its text never
+    // reaches Players.
+    if (e.kind === "too_long") {
+      if (this.config.allowedChannels.includes(e.channel))
+        this.emit("unread", {
+          reason: "too_long",
+          speakerName: e.speaker.name,
+          head: e.text,
+        });
+      return { http: 200, status: "ignored", reason: "長すぎる発言" };
+    }
     const command = voiceCommand(e.text);
     if (command) return this.chatVoices.accept(e, key, fingerprint, command);
     if (
@@ -416,6 +429,10 @@ export class Engine extends EventEmitter {
     const orderId = randomUUID(),
       status = enabled ? "queued" : "ignored";
     if (enabled) {
+      // The Collector sends a refused line again for a few seconds; whoever
+      // reads along tells the repeats apart.
+      if (this.degraded)
+        this.emit("unread", { reason: "degraded", characterId: ch.id });
       check(!this.degraded, "TTSが不調です。管理画面で確認してください", 503);
       check(this.pendingMessages() < 30, "生成キューが満杯です", 429);
       this.prune();
@@ -815,6 +832,7 @@ export class Engine extends EventEmitter {
     this.recovery = null;
     this.degraded = false;
     this.lastError = null;
+    this.emit("recovered");
     this.pump();
   }
   preview(text, voice, options = {}) {

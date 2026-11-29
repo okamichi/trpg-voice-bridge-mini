@@ -31,12 +31,33 @@
     cleanup();
     finish({ error: "取得を停止しました" });
   };
+  // Bridge reads up to 500 characters. A longer line is sent as its first
+  // characters only, marked, so the reader can be told which line was not
+  // read; the rest of it never leaves the page.
+  const LIMIT = 500,
+    HEAD = 16;
+  const graphemes = new Intl.Segmenter("ja", { granularity: "grapheme" });
+  function fitted(text) {
+    if ([...text].length <= LIMIT) return { text };
+    const head = [
+      ...graphemes.segment(
+        text
+          .replace(/[<>\u0000]/gu, "")
+          .replace(/\s+/gu, " ")
+          .trim(),
+      ),
+    ]
+      .slice(0, HEAD)
+      .map((g) => g.segment)
+      .join("");
+    return { text: `${head}…`, tooLong: true };
+  }
   function send(data) {
     if (stopped || seen.has(data.messageId)) return;
     seen.add(data.messageId);
     if (seen.size > 20000)
       return fail("発言数の上限に達しました。再接続してください");
-    emit("event", data);
+    emit("event", { ...data, ...fitted(data.text) });
   }
   function plain(html) {
     const doc = new DOMParser().parseFromString(html, "text/html");
@@ -111,7 +132,7 @@
       )
         return fail("FVTTの発言形式を確認できません");
       const text = plain(m.content);
-      if (!text || [...text].length > 500) return;
+      if (!text) return;
       send({
         messageId: m.id,
         contextId: game.world.id,
@@ -207,7 +228,7 @@
             }
             if (typeof m.text !== "string" || typeof m.name !== "string")
               return fail("Flyの本文または話者を確認できません");
-            if (!m.text.trim() || [...m.text].length > 500) {
+            if (!m.text.trim()) {
               seen.add(m.identifier);
               return;
             }

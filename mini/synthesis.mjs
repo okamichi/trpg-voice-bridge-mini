@@ -8,6 +8,15 @@ const SHORT = 16;
 // Steps do not change the planned length, so the measuring pass is cheap.
 const PROBE_STEPS = 4;
 
+// Irodori-TTS v4.1 Small speaks some sentences as sounds that are not
+// Japanese, whatever the seed, the voice or the step count; which ones depends
+// on the tokens at the edges of the text. A leading 「……」 kept the model on
+// track in every case tried: one such sentence was spoken right 36 times out
+// of 36 instead of 0, and the lines broken in a mixed set went from 38 of 190
+// to 26 of 192, without adding silence. See developments/next-plan.md 6.2.
+const LEAD = "……";
+const lead = (text) => (/^\s*[…‥]/u.test(text) ? text : LEAD + text);
+
 const spoken = (text) => (text.match(/[\p{L}\p{N}]/gu) ?? []).length;
 
 // Sentences as speech.cpp speaks them, one at a time. A piece with nothing to
@@ -45,7 +54,8 @@ export function joinShortSentences(text) {
 // are joined first; a line that is still short is generated once plainly,
 // without the reference or the description, to learn its length, and then in
 // the voice with that length given. The greeting and the sample a new voice
-// is made from go the same way.
+// is made from go the same way. Every line speech.cpp is given starts with
+// LEAD; what Discord and the admin page show stays as written.
 export function shapeSynthesis(fetchImpl, steps = MINI_STEPS) {
   return async (input, init) => {
     if (
@@ -62,13 +72,15 @@ export function shapeSynthesis(fetchImpl, steps = MINI_STEPS) {
         ...init,
         body: JSON.stringify({ ...body, steps, ...fields }),
       });
+    if (typeof body.input !== "string") return request({});
     if (
       (body.voice === "none" && !body.instructions) ||
-      body.seconds !== undefined ||
-      typeof body.input !== "string"
+      body.seconds !== undefined
     )
-      return request({});
-    const text = joinShortSentences(body.input);
+      return request({ input: lead(body.input) });
+    // spoken() counts letters and digits only, so LEAD does not move a line
+    // across SHORT.
+    const text = lead(joinShortSentences(body.input));
     if (spoken(text) > SHORT) return request({ input: text });
 
     // The measuring pass goes in the voice none, which speech.cpp refuses the

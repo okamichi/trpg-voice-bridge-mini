@@ -12,7 +12,10 @@ import { shapeSynthesis } from "./synthesis.mjs";
 // A new data directory starts from this. Chat registration is always on, and
 // there is no Player to publish text to. With a reference voice, a line's
 // acting or emotion direction replaces the voice description: the reference
-// carries the voice, and a shorter description is generated faster.
+// carries the voice, and a shorter description is generated faster. A long
+// line is split at sentence ends from MINI_SPLIT_CHARS characters instead of
+// Bridge's 150, so its first sentence is heard sooner.
+export const MINI_SPLIT_CHARS = 100;
 export function miniConfig(ttsPort) {
   return {
     ...initialConfig({}),
@@ -20,6 +23,7 @@ export function miniConfig(ttsPort) {
     publishTextToPlayers: false,
     chatVoiceRegistrationEnabled: true,
     deliveryCaptionMode: "replace",
+    sentenceSplitThresholdChars: MINI_SPLIT_CHARS,
     provider: {
       type: "speech",
       baseUrl: `http://127.0.0.1:${ttsPort}`,
@@ -78,11 +82,13 @@ export function createMini({
   // Data brought over from Bridge may hold other settings for these.
   if (
     !app.store.config.chatVoiceRegistrationEnabled ||
-    app.store.config.deliveryCaptionMode !== "replace"
+    app.store.config.deliveryCaptionMode !== "replace" ||
+    app.store.config.sentenceSplitThresholdChars !== MINI_SPLIT_CHARS
   )
     app.store.change((config) => {
       config.chatVoiceRegistrationEnabled = true;
       config.deliveryCaptionMode = "replace";
+      config.sentenceSplitThresholdChars = MINI_SPLIT_CHARS;
     });
   forgetRooms(app.store);
   forgetVoiceless(app.store);

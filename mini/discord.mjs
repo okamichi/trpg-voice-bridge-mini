@@ -1,9 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { check } from "../src/contracts.mjs";
 import { voiceCommand } from "../src/chat-voices.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
+import { HELP_TOPICS, helpText } from "./help.mjs";
 
-// Everything Bridge Mini is operated with: three subcommands, a Collector
-// approval button and a button that starts a voice design.
+// Everything Bridge Mini is operated with: five subcommands, a Collector
+// approval button, buttons that start a voice design and the list's pages.
 export const COMMAND = {
   name: "bridge",
   description: "TRPG Voice Bridge Mini",
@@ -37,6 +39,34 @@ export const COMMAND = {
         },
       ],
     },
+    {
+      type: 1,
+      name: "list",
+      description: "登録したキャラと声の一覧を出します",
+      options: [
+        {
+          type: 3,
+          name: "name",
+          description: "名前の一部で絞り込みます",
+          required: false,
+          max_length: 50,
+        },
+      ],
+    },
+    {
+      type: 1,
+      name: "help",
+      description: "使い方を出します",
+      options: [
+        {
+          type: 3,
+          name: "topic",
+          description: "知りたいこと",
+          required: false,
+          choices: HELP_TOPICS,
+        },
+      ],
+    },
   ],
 };
 
@@ -48,6 +78,36 @@ const button = (custom_id, label, style = 2) => ({
   label,
   style,
 });
+// The list's pages: 20 characters each, every voice description cut to this
+// many characters, and a page's filter kept for as long as Discord lets its
+// buttons be pressed.
+export const LIST_PAGE = 20;
+const LIST_CAPTION = 30;
+const LIST_NAME = 30;
+const PICK_CAPTION = 50;
+export const LIST_TTL_MS = 15 * 60000;
+const LIST_KEPT = 100;
+const collator = new Intl.Collator("ja");
+const graphemes = new Intl.Segmenter("ja", { granularity: "grapheme" });
+const cut = (text, length) => {
+  const parts = [...graphemes.segment(text)].map((g) => g.segment);
+  return parts.length > length ? `${parts.slice(0, length).join("")}…` : text;
+};
+const oneLine = (text) => String(text).replace(/\s+/g, " ").trim();
+// The same match for /bridge voice's suggestions and /bridge list: width,
+// spacing and letter case do not matter.
+const nameKey = (name) => normalizeName(String(name)).toLowerCase();
+
+// Shown at /bridge join, one at a time, and when a voice is made, so the
+// people who write the lines learn that they can be acted.
+export const JOIN_HINTS = [
+  "ヒント：セリフに `（怒り）` や 😠 を書くと、感情を込めて読みます。詳しくは `/bridge help topic:感情`",
+  "ヒント：`（演技:震える声で）` のように書くと、自由な言葉で演技を指示できます。詳しくは `/bridge help topic:感情`",
+  "ヒント：`（間）` や ⏸️ で間を空け、`（囁き）` や 👂 で小声にできます。詳しくは `/bridge help topic:感情`",
+];
+const voicedHint = (name) =>
+  `試しに **${name}** として \`（喜び）こんにちは！\` のように、感情を付けて発言してみてください。書き方は \`/bridge help topic:感情\``;
+
 const safe = (value) =>
   String(value)
     .replace(/[\\`*_~|<>@]/g, "")
@@ -89,6 +149,13 @@ export class MiniDiscord {
     this.designJobs = new Set();
     this.pairings = new Map();
     this.lastFailure = 0;
+    // /bridge list's filters, by the ID its buttons carry.
+    this.lists = new Map();
+    this.hints = 0;
+    // Set while reading has stopped and the table was told so; recovery is
+    // announced only then. One refused line is told per stop.
+    this.paused = false;
+    this.toldRefused = false;
     // Names a bare （ブリッジ声登録） was just answered with a button for.
     this.offered = new Map();
     // Chat commands register at once; the form opens only from Discord.
@@ -102,6 +169,10 @@ export class MiniDiscord {
     };
     this.onNotification = (n) => this.notification(n);
     this.engine.on("notification", this.onNotification);
+    this.onUnread = (u) => this.unread(u);
+    this.engine.on("unread", this.onUnread);
+    this.onRecovered = () => this.recovered();
+    this.engine.on("recovered", this.onRecovered);
     this.onInteraction = (interaction) => void this.handle(interaction);
     this.timer = setInterval(() => void this.announcePairings(), pairingPollMs);
     this.timer.unref();
@@ -146,6 +217,8 @@ export class MiniDiscord {
   close() {
     clearInterval(this.timer);
     this.engine.off("notification", this.onNotification);
+    this.engine.off("unread", this.onUnread);
+    this.engine.off("recovered", this.onRecovered);
     this.bot?.client.off("interactionCreate", this.onInteraction);
   }
 
@@ -195,13 +268,17 @@ export class MiniDiscord {
                 row(
                   button(`mini:edit:${character.id}`, "今の声を直す", 1),
                   button(`mini:voice:${character.id}`, "新しく作る"),
+                  button(`mini:cancel:${character.id}`, "キャンセル"),
                 ),
               ],
             }
           : {
               content: `**${safe(character.displayName)}** の声を作りますか？`,
               components: [
-                row(button(`mini:voice:${character.id}`, "声を作る", 1)),
+                row(
+                  button(`mini:voice:${character.id}`, "声を作る", 1),
+                  button(`mini:cancel:${character.id}`, "キャンセル"),
+                ),
               ],
             },
       );
@@ -216,10 +293,35 @@ export class MiniDiscord {
       Date.now() - this.lastFailure > 60000
     ) {
       this.lastFailure = Date.now();
+      // A generation that ran out of time stops reading until speech.cpp
+      // answers again.
+      const stopping = this.engine.degraded;
+      if (stopping) this.paused = true;
       void this.post({
-        content: `**${safe(this.characterName(n.characterId))}** の読み上げに失敗しました：${safe(miniReason(String(n.reason ?? "")))}`,
+        content: `**${safe(this.characterName(n.characterId))}** の読み上げに失敗しました：${safe(miniReason(String(n.reason ?? "")))}${stopping ? "\n回復するまで、読み上げを止めます。再開したら、ここでお知らせします。" : ""}`,
       });
     }
+  }
+  // Lines Engine did not read: one over 500 characters, sent as its start,
+  // or one refused while reading has stopped.
+  unread(u) {
+    if (u.reason === "too_long")
+      void this.post({
+        content: `⚠ **${safe(oneLine(normalizeName(String(u.speakerName))))}** の発言は長すぎて読めませんでした（500文字まで）：「${safe(oneLine(u.head ?? ""))}」`,
+      });
+    else if (u.reason === "degraded" && !this.toldRefused) {
+      this.toldRefused = true;
+      this.paused = true;
+      void this.post({
+        content: `⚠ 読み上げが止まっています（TTSの不調）。**${safe(this.characterName(u.characterId))}** の発言を読めませんでした。再開したら、ここでお知らせします。`,
+      });
+    }
+  }
+  recovered() {
+    const told = this.paused;
+    this.paused = false;
+    this.toldRefused = false;
+    if (told) void this.post({ content: "読み上げを再開しました。" });
   }
   // Bridge shows these results on its admin page; Mini posts them.
   reportVoiceCommands() {
@@ -249,13 +351,14 @@ export class MiniDiscord {
         void this.post({
           content: `**${name}** の声を${job.kind === "delete" ? "外せ" : "登録でき"}ませんでした：${safe(miniReason(job.reason ?? ""))}`,
         });
-      // The design form reports its own registration.
-      else if (!this.designJobs.has(job.id))
+      else if (job.kind === "delete")
+        void this.post({ content: `**${name}** の声の割り当てを外しました。` });
+      // The design form reports its own registration; the hint follows it.
+      else
         void this.post({
-          content:
-            job.kind === "delete"
-              ? `**${name}** の声の割り当てを外しました。`
-              : `**${name}** の声を登録しました。`,
+          content: this.designJobs.has(job.id)
+            ? voicedHint(name)
+            : `**${name}** の声を登録しました。\n${voicedHint(name)}`,
         });
     }
   }
@@ -355,6 +458,8 @@ export class MiniDiscord {
               ]
             : []),
           "声の登録：VTTのチャットで `（ブリッジ声登録）声の説明` と発言します。説明を省いて `（ブリッジ声登録）` だけにすると、ここに「声を作る」ボタンを出します。",
+          JOIN_HINTS[this.hints++ % JOIN_HINTS.length],
+          "使い方：`/bridge help`　声の一覧：`/bridge list`",
         ].join("\n"),
       ),
     );
@@ -365,6 +470,140 @@ export class MiniDiscord {
     await this.extension.admin({ method: "POST", path: "disconnect" });
     this.engine.reset();
     await i.editReply(plain("読み上げを止めて、退出しました。"));
+  }
+  // A page of /bridge list. Built from the data as it is now, so a page turned
+  // later shows later changes; a page past the end shows the last one.
+  listPage(id, page) {
+    const { filter } = this.lists.get(id);
+    const voices = new Map(
+      this.store.config.voiceProfiles.map((v) => [v.id, v]),
+    );
+    const key = nameKey(filter);
+    const found = this.store.config.characters
+      .filter((c) => c.enabled && nameKey(c.displayName).includes(key))
+      .map((c) => ({ character: c, voice: voices.get(c.voiceProfileId) }))
+      .sort(
+        (a, b) =>
+          !!a.voice - !!b.voice ||
+          collator.compare(a.character.displayName, b.character.displayName),
+      );
+    const shown = filter
+      ? `「${safe(oneLine(filter))}」を含むキャラ`
+      : "登録キャラ";
+    if (!found.length)
+      return plain(
+        filter
+          ? `${shown}はいません。`
+          : "登録キャラはいません。VTTのチャットで `（ブリッジ声登録）声の説明` と発言すると、キャラと声が登録されます。",
+        { components: [] },
+      );
+    const pages = Math.ceil(found.length / LIST_PAGE);
+    page = Math.min(Math.max(0, page), pages - 1);
+    const entries = found.slice(page * LIST_PAGE, (page + 1) * LIST_PAGE);
+    const silent = found.filter((f) => !f.voice).length;
+    const lines = entries.map(({ character, voice }) => {
+      const name = `**${cut(safe(oneLine(character.displayName)), LIST_NAME)}**`;
+      if (!voice) return `${name}：声なし`;
+      const notes = [
+        `速度${voice.speed}`,
+        ...(voice.emotionBoost ? ["感情ブースト"] : []),
+      ];
+      const caption = oneLine(voice.caption ?? "");
+      return `${name}（${notes.join("・")}）：${caption ? cut(safe(caption), LIST_CAPTION) : "説明なし"}`;
+    });
+    return plain(
+      [
+        `${shown} ${found.length}人（声なし ${silent}人）　${page + 1}/${pages}ページ`,
+        ...lines,
+      ].join("\n"),
+      {
+        components: [
+          row({
+            type: 3,
+            custom_id: "mini:pick",
+            placeholder: "このキャラの声を直す",
+            options: entries.map(({ character, voice }) => ({
+              label: cut(oneLine(character.displayName), 90),
+              value: character.id,
+              description: voice
+                ? cut(oneLine(voice.caption ?? "") || "説明なし", PICK_CAPTION)
+                : "声なし",
+            })),
+          }),
+          ...(pages > 1
+            ? [
+                row(
+                  {
+                    ...button(`mini:list:${id}:${page - 1}`, "前へ"),
+                    disabled: page === 0,
+                  },
+                  {
+                    ...button(`mini:list:${id}:${page + 1}`, "次へ"),
+                    disabled: page === pages - 1,
+                  },
+                ),
+              ]
+            : []),
+        ],
+      },
+    );
+  }
+  async list(i) {
+    const now = Date.now();
+    for (const [id, { created }] of this.lists)
+      if (now - created > LIST_TTL_MS || this.lists.size >= LIST_KEPT)
+        this.lists.delete(id);
+    const id = randomBytes(6).toString("hex");
+    this.lists.set(id, {
+      filter: (i.options.getString("name") ?? "").trim(),
+      created: now,
+    });
+    await i.reply({ ...this.listPage(id, 0), flags: EPHEMERAL });
+  }
+  async turnPage(i, id, page) {
+    const list = this.lists.get(id);
+    check(
+      list && Date.now() - list.created <= LIST_TTL_MS,
+      "この一覧は古くなりました。もう一度 `/bridge list` を実行してください",
+      410,
+    );
+    await i.update(this.listPage(id, Number(page) || 0));
+  }
+  // The buttons under a line and /bridge list's menu start a design the same
+  // way. Fixing starts from the current voice, with its settings and its
+  // reference, as /bridge voice without a description does.
+  async fixVoice(i, character) {
+    check(
+      this.store.config.voiceProfiles.some(
+        (v) => v.id === character.voiceProfileId,
+      ),
+      "このキャラにはまだ声がありません。（ブリッジ声登録）で作ってください",
+    );
+    await i.deferReply({ flags: EPHEMERAL });
+    await this.design(i, character.displayName, "");
+  }
+  // A new voice starts from a description, asked for in a form. The form has
+  // to be Discord's first answer to the press, so nothing is deferred first.
+  async newVoice(i, character) {
+    const current = this.store.config.voiceProfiles.find(
+      (v) => v.id === character.voiceProfileId,
+    );
+    await i.showModal({
+      custom_id: `mini:voice:${character.id}`,
+      title: `${character.displayName.slice(0, 30)}の声を作る`,
+      components: [
+        row({
+          type: 4,
+          custom_id: "description",
+          label: "声の説明",
+          style: 2,
+          required: true,
+          max_length: 1000,
+          placeholder: "例：落ち着いた知的な若い女性の声。",
+          ...(current?.caption ? { value: current.caption } : {}),
+        }),
+      ],
+    });
   }
   async design(i, name, caption) {
     check(this.bot, "Discord Botにログインしてください", 503);
@@ -422,12 +661,10 @@ export class MiniDiscord {
     );
   }
   autocomplete(i) {
-    const typed = normalizeName(String(i.options.getFocused() ?? ""));
+    const typed = nameKey(i.options.getFocused() ?? "");
     return i.respond(
       this.store.config.characters
-        .filter(
-          (c) => c.enabled && normalizeName(c.displayName).includes(typed),
-        )
+        .filter((c) => c.enabled && nameKey(c.displayName).includes(typed))
         .slice(0, 25)
         .map((c) => ({
           name: c.displayName.slice(0, 100),
@@ -447,6 +684,13 @@ export class MiniDiscord {
         const sub = i.options.getSubcommand();
         if (sub === "join") await this.join(i);
         else if (sub === "leave") await this.leave(i);
+        else if (sub === "list") await this.list(i);
+        else if (sub === "help")
+          await i.reply(
+            plain(helpText(i.options.getString("topic") ?? undefined), {
+              flags: EPHEMERAL,
+            }),
+          );
         else if (sub === "voice") {
           await i.deferReply({ flags: EPHEMERAL });
           await this.design(
@@ -460,50 +704,45 @@ export class MiniDiscord {
       const [prefix, kind, id, action] = (i.customId ?? "").split(":");
       if (prefix !== "mini") return;
       if (kind === "pair") await this.pair(i, id, action);
-      else if (kind === "edit") {
-        // As /bridge voice without a description: the current voice, with its
-        // settings and its reference, is where the design starts.
-        const character = this.store.config.characters.find((c) => c.id === id);
-        check(character, "キャラが見つかりません", 404);
-        check(
-          this.store.config.voiceProfiles.some(
-            (v) => v.id === character.voiceProfileId,
-          ),
-          "このキャラにはまだ声がありません。（ブリッジ声登録）で作ってください",
+      else if (kind === "list") await this.turnPage(i, id, action);
+      // Declining the offer under a bare （ブリッジ声登録） takes its buttons
+      // away; the voice stays as it is.
+      else if (kind === "cancel") {
+        const name = this.store.config.characters.find(
+          (c) => c.id === id,
+        )?.displayName;
+        await i.update(
+          plain(`${name ? `**${safe(name)}** の` : ""}声づくりをやめました。`, {
+            components: [],
+          }),
         );
-        await i.deferReply({ flags: EPHEMERAL });
-        await this.design(i, character.displayName, "");
-      } else if (kind === "voice") {
-        const character = this.store.config.characters.find((c) => c.id === id);
-        check(character, "キャラが見つかりません", 404);
-        if (i.isModalSubmit?.()) {
+      } else {
+        // The buttons carry the character's ID; the list's menu, its value.
+        const characterId = kind === "pick" ? i.values?.[0] : id;
+        const character = this.store.config.characters.find(
+          (c) => c.id === characterId,
+        );
+        // A name removed from the list after it was shown is not found.
+        check(
+          character && (kind !== "pick" || character.enabled),
+          "キャラが見つかりません",
+          404,
+        );
+        // The menu decides by the data as it is when a name is chosen.
+        const voiced = this.store.config.voiceProfiles.some(
+          (v) => v.id === character.voiceProfileId,
+        );
+        if (kind === "edit" || (kind === "pick" && voiced))
+          await this.fixVoice(i, character);
+        else if (kind === "voice" && i.isModalSubmit?.()) {
           await i.deferReply({ flags: EPHEMERAL });
           await this.design(
             i,
             character.displayName,
             i.fields.getTextInputValue("description").trim(),
           );
-        } else {
-          const current = this.store.config.voiceProfiles.find(
-            (v) => v.id === character.voiceProfileId,
-          );
-          await i.showModal({
-            custom_id: `mini:voice:${id}`,
-            title: `${character.displayName.slice(0, 30)}の声を作る`,
-            components: [
-              row({
-                type: 4,
-                custom_id: "description",
-                label: "声の説明",
-                style: 2,
-                required: true,
-                max_length: 1000,
-                placeholder: "例：落ち着いた知的な若い女性の声。",
-                ...(current?.caption ? { value: current.caption } : {}),
-              }),
-            ],
-          });
-        }
+        } else if (kind === "voice" || kind === "pick")
+          await this.newVoice(i, character);
       }
     } catch (error) {
       const content = error.status
