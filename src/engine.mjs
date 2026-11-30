@@ -456,7 +456,11 @@ export class Engine extends EventEmitter {
       };
     let parts;
     try {
-      parts = splitLongUtterance(text, this.config.sentenceSplitThresholdChars);
+      parts = splitLongUtterance(
+        text,
+        this.config.sentenceSplitThresholdChars,
+        this.options.family,
+      );
     } catch {
       parts = [{ text, display: text.trim() }];
     }

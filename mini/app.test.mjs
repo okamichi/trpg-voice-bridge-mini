@@ -1199,6 +1199,8 @@ test("while reading has stopped, the first refused line is told, and so is the r
 
 test("with Drama 3, help, hints and the list speak of what it takes", async (t) => {
   const { mini, command } = await setup(t, { family: "drama3" });
+  // The engine splits a long line as Drama 3 counts it.
+  assert.equal(mini.app.engine.options.family, "drama3");
   const emoji = /\p{Extended_Pictographic}/u;
   for (const topic of [undefined, ...HELP_TOPICS.map((h) => h.value)]) {
     const { content } = (await command("help", { topic })).replies[0];

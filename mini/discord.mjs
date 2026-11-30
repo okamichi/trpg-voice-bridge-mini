@@ -105,8 +105,7 @@ export const JOIN_HINTS = [
   "ヒント：`（演技:震える声で）` のように書くと、自由な言葉で演技を指示できます。詳しくは `/bridge help topic:感情`",
   "ヒント：`（間）` や ⏸️ で間を空け、`（囁き）` や 👂 で小声にできます。詳しくは `/bridge help topic:感情`",
 ];
-// The same for Drama 3, which takes no emoji but a cue in square brackets
-// where it stands.
+// The same for Drama 3, which reads a cue in square brackets where it stands.
 export const DRAMA_JOIN_HINTS = [
   "ヒント：セリフに `（怒り）` のように書くと、感情を込めて読みます。詳しくは `/bridge help topic:感情`",
   "ヒント：`（震える声で）` のように、丸カッコに自由な言葉で演技を書けます。書いた位置から効きます。詳しくは `/bridge help topic:感情`",

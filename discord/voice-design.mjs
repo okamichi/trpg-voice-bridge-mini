@@ -124,6 +124,11 @@ export class VoiceDesign {
     if (drama(s) && !hasReferenceVoice(s.voice.voiceId))
       data.content +=
         "\n最後に試聴した話し方が、この声の話し方になります。抑揚のあるセリフで試聴してください。";
+    // With one, the reference gives the voice and the way of speaking, and
+    // Drama 3 is not given the description.
+    else if (drama(s))
+      data.content +=
+        "\n参照音声があるので、声の説明は使いません。説明から作り直すときは「新しく作る」を使ってください。";
     if (!s.done && s.audioStatus)
       data.content += `\n\n**${s.audioStatus}**\n受付：<t:${Math.floor(s.audioStarted / 1000)}:R>`;
     if (replaceAudio || s.done) {

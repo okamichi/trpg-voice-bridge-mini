@@ -37,7 +37,8 @@ export function miniConfig(ttsPort) {
 // tts() gives { status, error } of the bundled speech.cpp. speech is its CPU
 // build as [program, ...args] and model the GGUF it serves, with which a voice
 // file is made for a model that takes one (mini/voice-file.mjs). family is
-// that model's, as voiceConstraints() gives it, for what Discord is told.
+// that model's, as voiceConstraints() gives it, for what Discord is told and
+// how a long line is split.
 export function createMini({
   dataDir,
   localOrigin,
@@ -65,6 +66,7 @@ export function createMini({
     initial: miniConfig(ttsPort),
     providerOptions: {
       ...providerOptions,
+      family,
       fetchImpl: shapeVoiceUpload(
         shapeSynthesis(providerOptions.fetchImpl ?? fetch, steps),
         { speech, model, tmpDir: join(dataDir, "tmp") },
