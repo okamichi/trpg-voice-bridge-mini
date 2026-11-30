@@ -6,10 +6,11 @@ import {
   voiceSchema,
 } from "./contracts.mjs";
 import { AUDIO_LIMIT, hasReferenceVoice } from "./provider.mjs";
+import { currentVoiceConstraints } from "./voice-constraints.mjs";
 import {
   NEW_VOICE_DEFAULTS,
-  VOICE_CONFIRMATION,
   newVoiceSeed,
+  voiceConfirmation,
 } from "./voice-defaults.mjs";
 
 export function voiceCommand(text) {
@@ -284,12 +285,22 @@ export class ChatVoices {
     }, 180000);
     waitTimer.unref();
     try {
-      // A voice registered without the form is heard with the confirmation;
-      // the form saves the line it was last heard with.
-      if (!task.designer) task.voice.sample = VOICE_CONFIRMATION;
+      // A voice registered without the form is heard with the confirmation of
+      // the model it is made for; the form saves the line it was last heard
+      // with.
+      if (!task.designer)
+        task.voice.sample = voiceConfirmation(
+          (
+            await currentVoiceConstraints(
+              task.provider,
+              engine.options.fetchImpl ?? fetch,
+            )
+          ).family,
+        );
+      this.valid(task);
       const wav = task.designer
         ? await task.designer.run(task, () => this.valid(task))
-        : await engine.preview(VOICE_CONFIRMATION, task.voice, {
+        : await engine.preview(task.voice.sample, task.voice, {
             registrationId: task.job.id,
             provider: task.provider,
             signal: task.controller.signal,
@@ -363,7 +374,11 @@ export class ChatVoices {
         engine.accepting &&
         records.get(task.job.id)?.status === "completed"
       )
-        engine.publishVoiceConfirmation(task.character, audio);
+        engine.publishVoiceConfirmation(
+          task.character,
+          audio,
+          task.voice.sample,
+        );
     } catch (error) {
       const detail = String(error.message).slice(0, 1000);
       if (stage === "play")

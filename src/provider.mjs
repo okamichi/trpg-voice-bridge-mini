@@ -102,10 +102,19 @@ function direct(text, v, deliveryCaptionMode, family) {
     "感情・演技の指定方法が不正です",
   );
   const delivery = parseDelivery(text, { family });
+  const hasReference = hasReferenceVoice(v.voiceId);
+  // Drama 3 reads its directions in the text. A reference gives it the voice
+  // and the way of speaking; the description, its model card's caption, is
+  // for a voice without one, as it is being designed.
+  if (family === "drama3")
+    return {
+      input: delivery.input,
+      caption: hasReference ? "" : v.caption,
+      hasReference,
+    };
   // The voice description and the line's direction are joined with "/",
   // which listening chose over sentences and labels.
   const instruction = delivery.caption;
-  const hasReference = hasReferenceVoice(v.voiceId);
   // Without a direction the saved description goes as it is, so a voice keeps
   // sounding as it did when it was made.
   const caption = !instruction

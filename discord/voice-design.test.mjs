@@ -690,6 +690,23 @@ test("for Drama 3 the basic settings leave out the speed and the advanced ones k
     /Drama 3：速度・ステップ数・CFG・感情ブーストは使いません/,
   );
   assert.doesNotMatch(content, /感情ブースト：オン/);
+  // What is heard last becomes the reference of a voice without one.
+  assert.match(content, /最後に試聴した話し方が、この声の話し方になります/);
+  assert.doesNotMatch(content, /声の説明は使いません/);
+  // A voice with a reference is not given its description.
+  s.voice.voiceId = "r";
+  assert.doesNotMatch(design.payload(s).content, /最後に試聴した話し方/);
+  assert.match(
+    design.payload(s).content,
+    /参照音声があるので、声の説明は使いません。説明から作り直すときは「新しく作る」を使ってください。/,
+  );
+  // Irodori is given it with a reference too.
+  s.constraints = { fixedSteps: null, cfg: true, family: "irodori-tts" };
+  assert.doesNotMatch(design.payload(s).content, /声の説明は使いません/);
+  s.constraints = { fixedSteps: null, cfg: false, family: "drama3" };
+  s.voice.voiceId = "none";
+  // An edited line is no longer replaced by the model's.
+  s.defaultSample = true;
   design.edit(
     s,
     {
@@ -703,6 +720,7 @@ test("for Drama 3 the basic settings leave out the speed and the advanced ones k
   assert.equal(s.voice.caption, "低い声");
   assert.equal(s.voice.speed, 1);
   assert.equal(s.sample, "はじめまして。");
+  assert.equal(s.defaultSample, false);
   // Irodori keeps all four basic settings.
   s.constraints = { fixedSteps: null, cfg: true, family: "irodori-tts" };
   assert.deepEqual(ids("basic"), ["name", "caption", "speed", "sample"]);

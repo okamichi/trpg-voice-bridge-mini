@@ -456,7 +456,11 @@ export class Engine extends EventEmitter {
       };
     let parts;
     try {
-      parts = splitLongUtterance(text, this.config.sentenceSplitThresholdChars);
+      parts = splitLongUtterance(
+        text,
+        this.config.sentenceSplitThresholdChars,
+        this.options.family,
+      );
     } catch {
       parts = [{ text, display: text.trim() }];
     }
@@ -550,7 +554,8 @@ export class Engine extends EventEmitter {
     this.pump();
     return this.publicOrder(order);
   }
-  publishVoiceConfirmation(character, audio) {
+  // text is the line the audio says, the confirmation it was made with.
+  publishVoiceConfirmation(character, audio, text = VOICE_CONFIRMATION) {
     const orderId = randomUUID();
     const orderSeq = this.store.record(
       canonical(["voice-confirmation", this.sessionId, orderId]),
@@ -567,8 +572,8 @@ export class Engine extends EventEmitter {
       status: "ready",
       created: now,
       epoch: this.playbackEpoch,
-      text: VOICE_CONFIRMATION,
-      displayText: VOICE_CONFIRMATION,
+      text,
+      displayText: text,
       ready: {
         audio: {
           id: audio.id,
@@ -585,7 +590,7 @@ export class Engine extends EventEmitter {
     this.orders.set(orderId, order);
     this.notify("audio.ready", {
       ...this.publicOrder(order),
-      ...(this.config.publishTextToPlayers ? { text: VOICE_CONFIRMATION } : {}),
+      ...(this.config.publishTextToPlayers ? { text } : {}),
     });
   }
   setStatus(o, status, error) {

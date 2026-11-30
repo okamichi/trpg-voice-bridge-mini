@@ -75,15 +75,15 @@ function setup(t, { architecture = "drama3", mode = "ok", timeout } = {}) {
 test("for Drama 3 a WAV and its words become a voice file before they reach speech.cpp", async (t) => {
   const f = setup(t);
   const wav = mockWav();
-  await f.upload("（笑い）こんにちは。（演技：小声で）", wav);
+  await f.upload("（笑い）こんにちは。（小声で）(Verakia)😭", wav);
   const [args] = f.runs();
   assert.equal(args[0], "voice");
   assert.equal(args[1], "/models/Drama-3.gguf");
   assert.ok(args[2].startsWith(f.tmpDir));
   assert.equal(args[3], "--transcript");
-  // The words as they were spoken: the shorthand as its tag, the free
-  // direction, which went to the description, left out.
-  assert.equal(args[4], "[笑い]こんにちは。");
+  // The words as Drama 3 was given them: the shorthand, a bracket of
+  // Japanese and an emoji as tags, a bracket of letters as it is.
+  assert.equal(args[4], "[笑い]こんにちは。[小声で](Verakia)[悲しげに]");
   assert.ok(args[5].startsWith(f.tmpDir));
   assert.equal(f.sent.length, 1);
   assert.equal(f.sent[0].url, `${provider.baseUrl}/speech/voices`);
@@ -91,7 +91,7 @@ test("for Drama 3 a WAV and its words become a voice file before they reach spee
   assert.equal(f.sent[0].fileName, "chat-1.gguf");
   assert.deepEqual(JSON.parse(f.sent[0].file.subarray(4).toString()), {
     model: "/models/Drama-3.gguf",
-    transcript: "[笑い]こんにちは。",
+    transcript: "[笑い]こんにちは。[小声で](Verakia)[悲しげに]",
     bytes: wav.length,
   });
   // Nothing is kept, and the model is looked up once.
