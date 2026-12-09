@@ -83,7 +83,7 @@
       error("発言の作成日時が不正です");
     return time;
   }
-  function dialogue(message) {
+  function dialogue(message, v5 = false) {
     if (
       !["text", "system", "note"].includes(message.type) ||
       typeof message.edited !== "boolean" ||
@@ -120,7 +120,7 @@
     }
     text = text.trim();
     // A line over 500 characters goes on; the page sends only its start.
-    if (!text || /[<>\u0000]/u.test(text)) return null;
+    if (!text || (v5 ? /\u0000/u : /[<>\u0000]/u).test(text)) return null;
     const identity = JSON.stringify([message.from, message.name]);
     if (!str(identity)) error("発言者の識別子が長すぎます");
     return {

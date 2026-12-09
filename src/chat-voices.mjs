@@ -10,6 +10,7 @@ import { currentVoiceConstraints } from "./voice-constraints.mjs";
 import {
   NEW_VOICE_DEFAULTS,
   newVoiceSeed,
+  remakeVoice,
   voiceConfirmation,
 } from "./voice-defaults.mjs";
 
@@ -129,11 +130,21 @@ export class ChatVoices {
                 "音声保管容量が不足しています。少し待って再試行してください",
               );
               const stamp = new Date().toISOString();
+              // v5 makes a character's voice again from the description
+              // with the seed and the settings it has.
+              const current =
+                engine.config.provider.irodoriV5 &&
+                store.config.voiceProfiles.find(
+                  (v) => v.id === character.voiceProfileId,
+                );
               voice = {
                 ...NEW_VOICE_DEFAULTS,
                 seed: newVoiceSeed(),
+                ...(current ? remakeVoice(current) : {}),
                 id: randomUUID(),
-                name: `${character.displayName.slice(0, 150)}の声 ${stamp} ${job.id.slice(0, 8)}`,
+                name:
+                  current?.name ??
+                  `${character.displayName.slice(0, 150)}の声 ${stamp} ${job.id.slice(0, 8)}`,
                 caption: command.caption,
               };
               voiceSchema(voice);
@@ -203,7 +214,9 @@ export class ChatVoices {
   // Starts a voice design that no chat command asked for: Bridge Mini opens the
   // Discord form from a slash command. The caller's designer is used whether
   // or not designs for chat commands are enabled. Throws when it cannot start.
-  design(character, designer, { caption = "", base } = {}) {
+  // mode, for v5, is the form the design opens with: "reference" makes the
+  // voice's reference from its description, "settings" changes the rest.
+  design(character, designer, { caption = "", base, mode } = {}) {
     const { engine, store, records } = this;
     check(!this.closed, "アプリ終了中です", 503);
     check(designer, "声づくりを開始できません", 503);
@@ -235,7 +248,9 @@ export class ChatVoices {
       seed: newVoiceSeed(),
       ...structuredClone(base ?? {}),
       id: randomUUID(),
-      name: `${character.displayName.slice(0, 150)}の声 ${new Date().toISOString()} ${job.id.slice(0, 8)}`,
+      name:
+        (engine.config.provider.irodoriV5 && base?.name) ||
+        `${character.displayName.slice(0, 150)}の声 ${new Date().toISOString()} ${job.id.slice(0, 8)}`,
       ...(caption ? { caption } : {}),
     };
     voiceSchema(voice);
@@ -248,6 +263,7 @@ export class ChatVoices {
       provider: structuredClone(engine.config.provider),
       controller: new AbortController(),
       designer,
+      designMode: mode,
     };
     this.tasks.set(job.id, task);
     task.promise = this.run(task).finally(() => this.tasks.delete(job.id));
@@ -332,7 +348,12 @@ export class ChatVoices {
           wav,
           // What was heard is the voice's line, spoken: Drama 3 reads these
           // words beside the recording.
-          transcript: task.voice.sample,
+          transcript: task.provider.irodoriV5
+            ? task.voice.sample?.replace(
+                /[<>\r\n\t]/g,
+                (c) => ({ "<": "「", ">": "」" })[c] ?? " ",
+              )
+            : task.voice.sample,
           wait: true,
           signal: task.controller.signal,
           before: () => {

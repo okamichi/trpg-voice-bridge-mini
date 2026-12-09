@@ -1,7 +1,10 @@
+import { irodoriV5Delivery, v5Speed } from "./irodori-v5.mjs";
 import { parseDelivery } from "../delivery.mjs";
 import { check, voiceSchema, DELIVERY_CAPTION_MODES } from "./contracts.mjs";
 import { voiceConstraints } from "./voice-constraints.mjs";
-import { speechModel } from "./tts-api.mjs";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { speechModel, uploadVoice } from "./tts-api.mjs";
 export const AUDIO_LIMIT = 25 * 1024 * 1024;
 // A voice with Mini's 感情ブースト scales its reference's keys and values by
 // this much over the first part of the flow, so a line's direction shows more
@@ -198,7 +201,77 @@ function speechRequest(text, v, deliveryCaptionMode, model) {
   return { body, lead: drama ? dramaCue(caption) : "" };
 }
 
+function irodoriV5Payload(
+  text,
+  voice,
+  provider,
+  { referencePath, fixedSeed } = {},
+) {
+  voiceSchema(voice);
+  const delivery = irodoriV5Delivery(text);
+  const { input } = delivery;
+  const styleCaption = delivery.styleCaption || voice.style;
+  const hasReference =
+    Boolean(referencePath) || hasReferenceVoice(voice.voiceId);
+  if (provider.type === "speech") {
+    return JSON.stringify({
+      input,
+      voice: hasReference ? voice.voiceId : "none",
+      response_format: "wav",
+      steps: voice.v5Steps ?? provider.steps ?? 40,
+      speed: v5Speed(voice.speed),
+      seed:
+        fixedSeed || !hasReference
+          ? Number(BigInt(voice.seed) % (1n << 53n))
+          : undefined,
+      voice_caption: (!hasReference && voice.caption.trim()) || undefined,
+      instructions: styleCaption || undefined,
+      cfg_scale_text: voice.cfgScaleText ?? undefined,
+      cfg_scale_speaker: hasReference
+        ? (voice.cfgScaleSpeaker ?? undefined)
+        : undefined,
+      cfg_scale_voice_caption:
+        !hasReference && voice.caption.trim()
+          ? (voice.cfgScaleVoice ?? undefined)
+          : undefined,
+      cfg_scale_instructions: styleCaption
+        ? (voice.cfgScaleStyle ?? undefined)
+        : undefined,
+      cfg_scale_tag: voice.cfgScaleTag ?? undefined,
+    });
+  }
+  return JSON.stringify({
+    model: provider.model,
+    input,
+    voice: hasReference ? voice.voiceId : "none",
+    response_format: "wav",
+    speed: v5Speed(voice.speed),
+    irodori: {
+      seed: fixedSeed || !hasReference ? "__SEED__" : undefined,
+      num_steps: voice.v5Steps ?? provider.steps ?? 40,
+      cfg_scale_text: voice.cfgScaleText ?? undefined,
+      cfg_scale_speaker: hasReference
+        ? (voice.cfgScaleSpeaker ?? undefined)
+        : undefined,
+      cfg_scale_voice:
+        !hasReference && voice.caption.trim()
+          ? (voice.cfgScaleVoice ?? undefined)
+          : undefined,
+      cfg_scale_style: styleCaption
+        ? (voice.cfgScaleStyle ?? undefined)
+        : undefined,
+      cfg_scale_tag: voice.cfgScaleTag ?? undefined,
+      ...(referencePath ? { ref_wav: referencePath } : {}),
+      ...(!hasReference && voice.caption.trim()
+        ? { voice_caption: voice.caption }
+        : {}),
+      ...(styleCaption ? { style_caption: styleCaption } : {}),
+    },
+  }).replace('"seed":"__SEED__"', `"seed":${BigInt(voice.seed)}`);
+}
+
 export function payload(text, v, p, deliveryCaptionMode = "append", model) {
+  if (p.irodoriV5) return irodoriV5Payload(text, v, p);
   if (p.type === "speech") {
     const { body, lead } = speechRequest(text, v, deliveryCaptionMode, model);
     return JSON.stringify({ ...body, input: lead + body.input });
@@ -262,6 +335,8 @@ export async function synthesize(
     signal,
     deliveryCaptionMode = "append",
     model,
+    referencePath,
+    fixedSeed,
   } = {},
 ) {
   if (provider.type === "mock") return mockWav();
@@ -269,7 +344,17 @@ export async function synthesize(
     AbortSignal.timeout(timeoutMs),
     ...(signal ? [signal] : []),
   ]);
-  if (provider.type === "speech") {
+  if (provider.type === "speech" && provider.irodoriV5 && referencePath) {
+    // A candidate has no saved voice ID until the user accepts it.
+    const wav = await readFile(referencePath);
+    const id =
+      "trial-" + createHash("sha256").update(wav).digest("hex").slice(0, 24);
+    model ??= await speechModel(provider, fetchImpl, signal);
+    if (!model.speech.voices.some((entry) => entry.name === id))
+      await uploadVoice(provider, id, wav, fetchImpl, signal);
+    voice = { ...voice, voiceId: id };
+  }
+  if (provider.type === "speech" && !provider.irodoriV5) {
     model ??= await speechModel(provider, fetchImpl, signal);
     return synthesizeSpeech(text, voice, provider, {
       fetchImpl,
@@ -281,7 +366,12 @@ export async function synthesize(
   const response = await fetchImpl(`${provider.baseUrl}/v1/audio/speech`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: payload(text, voice, provider, deliveryCaptionMode),
+    body: provider.irodoriV5
+      ? irodoriV5Payload(text, voice, provider, {
+          referencePath,
+          fixedSeed,
+        })
+      : payload(text, voice, provider, deliveryCaptionMode),
     signal: AbortSignal.any([
       AbortSignal.timeout(timeoutMs),
       ...(signal ? [signal] : []),

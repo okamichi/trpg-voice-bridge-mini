@@ -9,6 +9,7 @@ const local = (path) => fileURLToPath(new URL(path, import.meta.url));
 
 try {
   await runMini({
+    v5DataDir: local("./data-v5/"),
     version: () => JSON.parse(readFileSync(local("./package.json"))).version,
     layout: () => {
       const speechDir = resolve(

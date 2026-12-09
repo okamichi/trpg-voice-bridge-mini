@@ -326,3 +326,126 @@ test("Drama 3 keeps the description at the head of each half of a text split for
   ]);
   assert.equal(wav.length, 44 + 9600);
 });
+
+test("v5 sends inline acting, a separate style and a request-local reference", async () => {
+  const v5 = { ...provider, irodoriV5: true };
+  const requests = [];
+  const fetchImpl = async (_url, request) => {
+    requests.push(request.body);
+    return new Response(mockWav());
+  };
+  const script =
+    "（演技：ゆったり）鍵（怒りの神殿で入手）は[1d20+5]。[Hard]（囁き）裏口へ。（通常）（ため息）（息まじりに小さく笑う）また明日。";
+  const originalVoice = { ...voice, seed: "9223372036854775807" };
+  await synthesize(script, originalVoice, v5, {
+    fetchImpl,
+    referencePath: "/tmp/mini-v5-test/voice.wav",
+  });
+  await synthesize(script, { ...originalVoice, voiceId: "none" }, v5, {
+    fetchImpl,
+  });
+  assert.doesNotMatch(requests[0], /"seed":/);
+  assert.match(requests[1], /"seed":9223372036854775807[,}]/);
+  const [reference, design] = requests.map((body) => JSON.parse(body));
+  assert.equal(
+    reference.input,
+    "鍵（怒りの神殿で入手）は「1d20+5」。「Hard」<whisper>裏口へ。</whisper>[sigh][soft breathy chuckle]また明日。",
+  );
+  assert.equal(reference.irodori.style_caption, "ゆったり");
+  assert.equal(reference.irodori.num_steps, 40);
+  assert.equal(reference.irodori.ref_wav, "/tmp/mini-v5-test/voice.wav");
+  assert.equal(reference.irodori.voice_caption, undefined);
+  assert.equal(reference.irodori.caption, undefined);
+  assert.equal(design.irodori.voice_caption, voice.caption);
+  assert.equal(design.irodori.style_caption, "ゆったり");
+});
+
+test("v5 speaks a line without a delivery of its own in the voice's usual style", async () => {
+  const v5 = { ...provider, irodoriV5: true };
+  const requests = [];
+  const fetchImpl = async (_url, request) => {
+    requests.push(JSON.parse(request.body));
+    return new Response(mockWav());
+  };
+  const usual = { ...voice, style: "明るく元気な話し方。", cfgScaleStyle: 6 };
+  await synthesize("おはよう！", usual, v5, { fetchImpl });
+  await synthesize("（かなしい）おはよう！", usual, v5, { fetchImpl });
+  await synthesize("（演技：小声でおずおずと）（笑）おはよう。", usual, v5, {
+    fetchImpl,
+  });
+  await synthesize("（演技：小声でおずおずと）おはよう。", usual, v5, {
+    fetchImpl,
+  });
+  await synthesize("おはよう。", voice, v5, { fetchImpl });
+  assert.equal(requests[0].input, "おはよう！");
+  assert.equal(requests[0].irodori.style_caption, "明るく元気な話し方。");
+  assert.equal(requests[0].irodori.cfg_scale_style, 6);
+  assert.equal(requests[1].input, "[sad, tearful]おはよう！");
+  assert.equal(requests[1].irodori.style_caption, usual.style);
+  assert.equal(requests[1].irodori.cfg_scale_style, 6);
+  assert.equal(requests[2].input, "[soft breathy chuckle]おはよう。");
+  assert.equal(requests[2].irodori.style_caption, "小声でおずおずと");
+  assert.equal(requests[3].irodori.style_caption, "小声でおずおずと");
+  assert.equal(requests[4].irodori.style_caption, undefined);
+});
+
+test("v5 reads a voice saved with a speed out of its range at the nearest end", async () => {
+  const v5 = { ...provider, irodoriV5: true };
+  const requests = [];
+  const fetchImpl = async (_url, request) => {
+    requests.push(JSON.parse(request.body));
+    return new Response(mockWav());
+  };
+  for (const speed of [2, 0.5, 1.1])
+    await synthesize("おはよう。", { ...voice, speed }, v5, { fetchImpl });
+  assert.deepEqual(
+    requests.map((r) => r.speed),
+    [1.2, 0.8, 1.1],
+  );
+});
+
+test("native v5 keeps the Japanese cue, style, and reference in their own speech.cpp fields", async () => {
+  const native = {
+    type: "speech",
+    irodoriV5: true,
+    baseUrl: "http://tts.invalid",
+    steps: 40,
+  };
+  const bodies = [];
+  const fetchImpl = async (_url, request) => {
+    bodies.push(JSON.parse(request.body));
+    return new Response(mockWav());
+  };
+  const settings = {
+    ...voice,
+    v5Steps: 32,
+    cfgScaleVoice: 3,
+    cfgScaleStyle: 4,
+    cfgScaleTag: 5,
+    cfgScaleSpeaker: 2,
+  };
+  const line = "（演技：内緒話）（笑いをこらえて）本当に？";
+  await synthesize(line, { ...settings, voiceId: "none" }, native, {
+    fetchImpl,
+  });
+  await synthesize(line, settings, native, { fetchImpl });
+  const common = {
+    input: "[stifled laugh]本当に？",
+    instructions: "内緒話",
+    speed: 1,
+    steps: 32,
+    response_format: "wav",
+    cfg_scale_tag: 5,
+    cfg_scale_instructions: 4,
+  };
+  assert.deepEqual(bodies, [
+    {
+      ...common,
+      voice: "none",
+      seed: 1,
+      voice_caption: voice.caption,
+      cfg_scale_voice_caption: 3,
+    },
+    { ...common, voice: voice.voiceId, cfg_scale_speaker: 2 },
+  ]);
+});

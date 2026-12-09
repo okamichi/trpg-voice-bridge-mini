@@ -14,3 +14,7 @@ export const MINI_MODEL = Object.freeze({
 // twenty on the same lines: no worse to the ear or to a recognizer, and
 // faster.
 export const MINI_STEPS = 12;
+
+// Relative to the directory that contains data-v5 and models.
+export const V5_Q8_MODEL =
+  "models/sakasegawa--Irodori-TTS-v5-Small-GGUF/b7e32a22df96c0de6c720b8f1fefcb44e4f4f2660e8e55d1ca310e703ac6cda7/Irodori-TTS-1.3B-v5-Q8_0.gguf";

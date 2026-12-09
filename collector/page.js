@@ -152,26 +152,43 @@
     ready(
       `FVTT ${game.version} / system ${game.system?.id} ${game.system?.version} / adapter 0.1 / 新規IC公開発言のみ`,
     );
-  } else if (settings.adapter === "udonarium" && settings.variant === "fly") {
+  } else if (
+    settings.adapter === "udonarium" &&
+    ["fly", "axe"].includes(settings.variant)
+  ) {
+    const axe = settings.variant === "axe";
+    const label = axe ? "AXE" : "Fly";
     cleanup = () => globalThis.__trpgFly?.cancel();
     (async () => {
       try {
         const { tab, get } = await globalThis.__trpgFly.capture(
           settings.channel,
+          axe,
         );
         if (stopped) return;
         const tabId = tab.identifier;
         const publicTab = () =>
           tab.aliasName === "chat-tab" &&
           get(tabId) === tab &&
-          tab.plCanView !== false &&
-          tab.guestCanView !== false &&
-          tab.isSystemTab !== true;
-        if (!publicTab()) return fail("Flyの対象チャットが公開ではありません");
+          (axe
+            ? globalThis.__trpgFly.publicAxeTab(tab)
+            : tab.plCanView !== false &&
+              tab.guestCanView !== false &&
+              tab.isSystemTab !== true);
+        if (!publicTab())
+          return fail(`${label}の対象チャットが公開ではありません`);
         const start = Date.now();
+        const extraFlags = axe
+          ? [
+              "isSystemMessage",
+              "isOutOfStory",
+              "isPseudoDeleted",
+              "isAfterWhisper",
+            ]
+          : ["isOperationLog"];
         for (const m of tab.chatMessages) {
           if (typeof m.identifier !== "string")
-            return fail("Flyの発言IDを確認できません");
+            return fail(`${label}の発言IDを確認できません`);
           seen.add(m.identifier);
         }
         const receive = (m) => {
@@ -179,28 +196,28 @@
           try {
             if (!publicTab())
               return fail(
-                "Flyの対象チャットが変更されました。再接続してください",
+                `${label}の対象チャットが変更されました。再接続してください`,
               );
             if (
               m.aliasName !== "chat" ||
               typeof m.identifier !== "string" ||
               !Number.isFinite(m.timestamp)
             )
-              return fail("Flyの発言IDまたは時刻を確認できません");
+              return fail(`${label}の発言IDまたは時刻を確認できません`);
             if (seen.has(m.identifier)) return;
             if (m.tabIdentifier !== tabId)
-              return fail("Flyの対象チャットを確認できません");
+              return fail(`${label}の対象チャットを確認できません`);
             if (
               ![
                 m.isDirect,
                 m.isSecret,
                 m.isSystem,
                 m.isDicebot,
-                m.isOperationLog,
+                ...extraFlags.map((key) => m[key]),
               ].every((v) => typeof v === "boolean") ||
               !Array.isArray(m.sendTo)
             )
-              return fail("Flyの発言の公開範囲を確認できません");
+              return fail(`${label}の発言の公開範囲を確認できません`);
             // Remember excluded IDs before inspecting any speech text. Revealing
             // a secret later must not turn it into a new public event.
             if (seen.size >= 20000)
@@ -211,24 +228,28 @@
               m.isSecret ||
               m.isSystem ||
               m.isDicebot ||
-              m.isOperationLog ||
+              extraFlags.some((key) => m[key]) ||
+              (axe && (m.disclosedAt || m.replyTo || m.quoteOf)) ||
               m.sendTo.length
             ) {
               seen.add(m.identifier);
               return;
             }
-            if (!m.characterIdentifier) {
+            const speakerId = axe ? m.sendFrom : m.characterIdentifier;
+            if (typeof speakerId !== "string" || !speakerId) {
               seen.add(m.identifier);
               return;
             }
-            const sender = get(m.characterIdentifier);
+            const sender = get(speakerId);
             if (sender?.aliasName !== "character") {
               seen.add(m.identifier);
               return;
             }
             if (typeof m.text !== "string" || typeof m.name !== "string")
-              return fail("Flyの本文または話者を確認できません");
-            if (!m.text.trim()) {
+              return fail(`${label}の本文または話者を確認できません`);
+            // AXE supports inline formatting that may hide part of the source.
+            // Collect plain lines and leave marked-up lines in the tabletop.
+            if (!m.text.trim() || (axe && /[<>{}^|`]/u.test(m.text))) {
               seen.add(m.identifier);
               return;
             }
@@ -237,7 +258,7 @@
               contextId: settings.contextId,
               speaker: {
                 kind: "character",
-                id: m.characterIdentifier,
+                id: speakerId,
                 name: m.name,
               },
               text: m.text,
@@ -245,7 +266,7 @@
               channel: "main",
             });
           } catch {
-            fail("Flyの発言形式が変わりました。取得を停止しました");
+            fail(`${label}の発言形式が変わりました。取得を停止しました`);
           }
         };
         // Observe the model's arrival callback synchronously, so a private
@@ -253,7 +274,7 @@
         const own = Object.getOwnPropertyDescriptor(tab, "onChildAdded"),
           original = tab.onChildAdded;
         if (typeof original !== "function")
-          return fail("Flyの新着発言を確認できません");
+          return fail(`${label}の新着発言を確認できません`);
         function onAdded(child) {
           const result = original.apply(this, arguments);
           if (this === tab && child?.aliasName === "chat") receive(child);
@@ -267,7 +288,7 @@
         const timer = setInterval(() => {
           if (!publicTab() || tab.onChildAdded !== onAdded)
             return fail(
-              "Flyの対象チャットが変更されました。再接続してください",
+              `${label}の対象チャットが変更されました。再接続してください`,
             );
         }, 1000);
         cleanup = () => {
@@ -277,7 +298,7 @@
             else delete tab.onChildAdded;
           }
         };
-        ready(`Fly / ${tab.name} (${tabId}) / 新規公開キャラ発言のみ`);
+        ready(`${label} / ${tab.name} (${tabId}) / 新規公開キャラ発言のみ`);
       } catch (e) {
         fail(e.message);
       }
@@ -437,7 +458,10 @@
             if (message.channel !== target) continue;
             const time = api.timestamp(message.createdAt);
             if (time === null) continue;
-            const data = time > connectedAt ? api.dialogue(message) : null;
+            const data =
+              time > connectedAt
+                ? api.dialogue(message, settings.irodoriV5)
+                : null;
             if (!data) {
               seen.add(id);
               if (seen.size > 20000)

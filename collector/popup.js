@@ -55,7 +55,7 @@ async function detect() {
     if (sequence !== detectSequence) return;
     detected = result;
     document.getElementById("detected").textContent =
-      `${detected.adapter === "fvtt" ? "FVTT" : detected.adapter === "ccfolia" ? "ココフォリア" : detected.variant === "fly" ? "ユドナリウム with Fly" : "ユドナリウム"} / ${detected.contextId || "部屋の識別名を入力してください"}`;
+      `${detected.adapter === "fvtt" ? "FVTT" : detected.adapter === "ccfolia" ? "ココフォリア" : detected.variant === "axe" ? "ユドナリウム AXE" : detected.variant === "fly" ? "ユドナリウム with Fly" : "ユドナリウム"} / ${detected.contextId || "部屋の識別名を入力してください"}`;
     form.elements.contextId.value =
       detected.contextId ||
       form.elements.contextId.value ||

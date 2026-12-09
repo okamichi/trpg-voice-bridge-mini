@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { check } from "../src/contracts.mjs";
 import { voiceCommand } from "../src/chat-voices.mjs";
+import { hasReferenceVoice } from "../src/provider.mjs";
+import { remakeVoice } from "../src/voice-defaults.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { HELP_TOPICS, helpText } from "./help.mjs";
 
@@ -173,7 +175,7 @@ export class MiniDiscord {
     this.offered = new Map();
     // Chat commands register at once; the form opens only from Discord.
     this.designer = {
-      enabled: () => false,
+      enabled: () => this.family === "irodori-v5",
       run: (task, valid) => {
         check(this.bot?.designVoice, "Discord Botにログインしてください", 503);
         this.designJobs.add(task.job.id);
@@ -275,16 +277,7 @@ export class MiniDiscord {
       );
       void this.post(
         voiced
-          ? {
-              content: `**${safe(character.displayName)}** の声を直しますか？ 新しく作りますか？`,
-              components: [
-                row(
-                  button(`mini:edit:${character.id}`, "今の声を直す", 1),
-                  button(`mini:voice:${character.id}`, "新しく作る"),
-                  button(`mini:cancel:${character.id}`, "キャンセル"),
-                ),
-              ],
-            }
+          ? this.voicedChoice(character)
           : {
               content: `**${safe(character.displayName)}** の声を作りますか？`,
               components: [
@@ -480,6 +473,8 @@ export class MiniDiscord {
   }
   // The hints take turns, one at each /bridge join.
   hint() {
+    if (this.family === "irodori-v5")
+      return "演技の例：`門は閉まりました。（囁き）裏口へ。（通常）明朝またお越しください。`";
     const hints = this.family === "drama3" ? DRAMA_JOIN_HINTS : JOIN_HINTS;
     return hints[this.hints++ % hints.length];
   }
@@ -528,7 +523,9 @@ export class MiniDiscord {
           ? []
           : [
               `速度${voice.speed}`,
-              ...(voice.emotionBoost ? ["感情ブースト"] : []),
+              ...(voice.emotionBoost && this.family !== "irodori-v5"
+                ? ["感情ブースト"]
+                : []),
             ];
       const caption = oneLine(voice.caption ?? "");
       return `${name}${notes.length ? `（${notes.join("・")}）` : ""}：${caption ? cut(safe(caption), LIST_CAPTION) : "説明なし"}`;
@@ -591,18 +588,63 @@ export class MiniDiscord {
     );
     await i.update(this.listPage(id, Number(page) || 0));
   }
+  voiced(character) {
+    return this.store.config.voiceProfiles.some(
+      (v) => v.id === character.voiceProfileId,
+    );
+  }
+  // What a character with a voice is offered. v5 makes the voice again from
+  // its description, or keeps it and changes how it reads.
+  voicedChoice(character) {
+    const name = safe(character.displayName);
+    return this.family === "irodori-v5"
+      ? {
+          content: `**${name}** の声を作り直しますか？ 声はそのままで設定を変えますか？`,
+          components: [
+            row(
+              button(`mini:remake:${character.id}`, "声を作り直す"),
+              button(`mini:edit:${character.id}`, "声はそのまま設定を変える"),
+              button(`mini:cancel:${character.id}`, "キャンセル"),
+            ),
+          ],
+        }
+      : {
+          content: `**${name}** の声を直しますか？ 新しく作りますか？`,
+          components: [
+            row(
+              button(`mini:edit:${character.id}`, "今の声を直す", 1),
+              button(`mini:voice:${character.id}`, "新しく作る"),
+              button(`mini:cancel:${character.id}`, "キャンセル"),
+            ),
+          ],
+        };
+  }
+  // The choice, seen by the one who asked: /bridge voice and the list's menu.
+  async offerChoice(i, character) {
+    const { content, components } = this.voicedChoice(character);
+    await i.reply({ ...plain(content, { components }), flags: EPHEMERAL });
+  }
   // The buttons under a line and /bridge list's menu start a design the same
   // way. Fixing starts from the current voice, with its settings and its
-  // reference, as /bridge voice without a description does.
+  // reference, as /bridge voice without a description does; v5 opens its
+  // form that keeps the reference.
   async fixVoice(i, character) {
     check(
-      this.store.config.voiceProfiles.some(
-        (v) => v.id === character.voiceProfileId,
-      ),
+      this.voiced(character),
       "このキャラにはまだ声がありません。（ブリッジ声登録）で作ってください",
     );
     await i.deferReply({ flags: EPHEMERAL });
-    await this.design(i, character.displayName, "");
+    await this.design(i, character.displayName, { mode: "settings" });
+  }
+  // v5 makes a voice again from the description it has, asked for first when
+  // it has none.
+  async remake(i, character) {
+    const current = this.store.config.voiceProfiles.find(
+      (v) => v.id === character.voiceProfileId,
+    );
+    if (!current?.caption.trim()) return this.newVoice(i, character);
+    await i.deferReply({ flags: EPHEMERAL });
+    await this.design(i, character.displayName, { mode: "reference" });
   }
   // A new voice starts from a description, asked for in a form. The form has
   // to be Discord's first answer to the press, so nothing is deferred first.
@@ -627,7 +669,8 @@ export class MiniDiscord {
       ],
     });
   }
-  async design(i, name, caption) {
+  // mode is v5's form: "reference" or "settings".
+  async design(i, name, { caption = "", mode = "reference" } = {}) {
     check(this.bot, "Discord Botにログインしてください", 503);
     check(
       normalizeName(name) &&
@@ -646,16 +689,31 @@ export class MiniDiscord {
     }
     const { character, created } = ensureCharacter(this.store, name);
     if (created) this.engine.notify("characters.changed");
-    const base = caption
-      ? undefined
-      : this.store.config.voiceProfiles.find(
-          (v) => v.id === character.voiceProfileId,
+    const current = this.store.config.voiceProfiles.find(
+      (v) => v.id === character.voiceProfileId,
+    );
+    let base = caption ? undefined : current;
+    if (this.family === "irodori-v5")
+      if (mode === "settings") {
+        check(
+          current,
+          "このキャラにはまだ声がありません。（ブリッジ声登録）で作ってください",
         );
+        check(
+          hasReferenceVoice(current.voiceId),
+          "この声には参照音声がありません。「声を作り直す」で作ってください",
+        );
+        base = current;
+      } else {
+        // Made again, a voice keeps its seed and its settings for reading.
+        base = current && remakeVoice(current);
+        check(caption || base?.caption.trim(), "声の説明を入力してください");
+      }
     check(caption || base, "声の説明を入力してください");
     const { orderId } = this.engine.chatVoices.design(
       character,
       this.designer,
-      { caption, base },
+      { caption, base, mode },
     );
     this.designJobs.add(orderId);
     await i.editReply(
@@ -717,12 +775,21 @@ export class MiniDiscord {
             ),
           );
         else if (sub === "voice") {
-          await i.deferReply({ flags: EPHEMERAL });
-          await this.design(
-            i,
-            i.options.getString("character"),
-            (i.options.getString("description") ?? "").trim(),
-          );
+          const name = i.options.getString("character") ?? "";
+          const caption = (i.options.getString("description") ?? "").trim();
+          const character = findByName(this.store.config, normalizeName(name));
+          // Without a description, v5 asks which form a voice opens with.
+          if (
+            this.family === "irodori-v5" &&
+            !caption &&
+            character?.enabled &&
+            this.voiced(character)
+          )
+            await this.offerChoice(i, character);
+          else {
+            await i.deferReply({ flags: EPHEMERAL });
+            await this.design(i, name, { caption });
+          }
         }
         return;
       }
@@ -757,15 +824,16 @@ export class MiniDiscord {
         const voiced = this.store.config.voiceProfiles.some(
           (v) => v.id === character.voiceProfileId,
         );
-        if (kind === "edit" || (kind === "pick" && voiced))
+        if (kind === "remake") await this.remake(i, character);
+        else if (kind === "pick" && voiced && this.family === "irodori-v5")
+          await this.offerChoice(i, character);
+        else if (kind === "edit" || (kind === "pick" && voiced))
           await this.fixVoice(i, character);
         else if (kind === "voice" && i.isModalSubmit?.()) {
           await i.deferReply({ flags: EPHEMERAL });
-          await this.design(
-            i,
-            character.displayName,
-            i.fields.getTextInputValue("description").trim(),
-          );
+          await this.design(i, character.displayName, {
+            caption: i.fields.getTextInputValue("description").trim(),
+          });
         } else if (kind === "voice" || kind === "pick")
           await this.newVoice(i, character);
       }

@@ -68,7 +68,9 @@ export function createMini({
       ...providerOptions,
       family,
       fetchImpl: shapeVoiceUpload(
-        shapeSynthesis(providerOptions.fetchImpl ?? fetch, steps),
+        family === "irodori-v5"
+          ? (providerOptions.fetchImpl ?? fetch)
+          : shapeSynthesis(providerOptions.fetchImpl ?? fetch, steps),
         { speech, model, tmpDir: join(dataDir, "tmp") },
       ),
       identify: (event, store) => {

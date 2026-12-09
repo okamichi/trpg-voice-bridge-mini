@@ -2,13 +2,14 @@
 
 TRPG Voice Bridge Miniには、音声モデル「Irodori-TTS-v4.1-Small」のQ4_Kの量子化モデルが入っており、このモデルを利用するように固定化されています。あなたの環境に応じて、このほかに、次のモデルも利用できます。
 
-| モデル                      | どんなモデルか                                                                                                                       | ファイルの大きさ | ライセンス                                              | 用意のしかた                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
-| Irodori-TTS-v4.1-Small      | Miniに入っているモデル                                                                                                               | 0.86GB           | MIT                                                     | 用意は要りません                                              |
-| Irodori-TTS-v4.1-Anime      | Smallを、アニメ調の話し方の音声で追加学習したモデル                                                                                  | 0.86GB（Q4_K）   | MIT                                                     | スクリプトで作ります（[1](#1-anime版とyomi版を作る)）         |
-| Irodori-TTS-v4.1-Small-Yomi | Smallを、漢字をより正しく読むように追加学習したモデル                                                                                | 0.86GB（Q4_K）   | MIT                                                     | スクリプトで作ります（[1](#1-anime版とyomi版を作る)）         |
-| Irodori-TTS-v4-Large        | Smallの約4倍の大きさのモデル。声の説明や元の音声によく従います。そのかわり、漢字の読みは少し不正確で、音声を作るのに2〜4倍かかります | 2.62GB（Q4_K）～ | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | Miniでダウンロードします（[2](#2-large版をダウンロードする)） |
-| Drama-3-Japanese（試験的）  | Fish Audio Drama 3を日本語で追加学習した、とても大きなモデル。笑い・ため息などの演技を、文の中の好きな位置に入れられます             | 22.4GB（Q4_K）   | Fish Audio Community License                            | ダウンロードします（[4](#4-drama-3-japaneseを使う試験的)）    |
+| モデル                         | どんなモデルか                                                                                                                       | ファイルの大きさ | ライセンス                                              | 用意のしかた                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------------------------------------------------------- | -------------------------------------------------------------------- |
+| Irodori-TTS-v4.1-Small         | Miniに入っているモデル                                                                                                               | 0.86GB           | MIT                                                     | 用意は要りません                                                     |
+| Irodori-TTS-v4.1-Anime         | Smallを、アニメ調の話し方の音声で追加学習したモデル                                                                                  | 0.86GB（Q4_K）   | MIT                                                     | スクリプトで作ります（[1](#1-anime版とyomi版を作る)）                |
+| Irodori-TTS-v4.1-Small-Yomi    | Smallを、漢字をより正しく読むように追加学習したモデル                                                                                | 0.86GB（Q4_K）   | MIT                                                     | スクリプトで作ります（[1](#1-anime版とyomi版を作る)）                |
+| Irodori-TTS-v4-Large           | Smallの約4倍の大きさのモデル。声の説明や元の音声によく従います。そのかわり、漢字の読みは少し不正確で、音声を作るのに2〜4倍かかります | 2.62GB（Q4_K）～ | [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | Miniでダウンロードします（[2](#2-large版をダウンロードする)）        |
+| Drama-3-Japanese（試験的）     | Fish Audio Drama 3を日本語で追加学習した、とても大きなモデル。笑い・ため息などの演技を、文の中の好きな位置に入れられます             | 22.4GB（Q4_K）   | Fish Audio Community License                            | ダウンロードします（[4](#4-drama-3-japaneseを使う試験的)）           |
+| Irodori-TTS-v5-Small（試験的） | Irodori-TTSの新しい版。文の中に英語のタグで演技を書けて、声の説明と話し方を分けて指定できます                                        | 1.11GB（Q4_K）～ | MIT                                                     | Miniでダウンロードします（[5](#5-irodori-tts-v5-smallを使う試験的)） |
 
 用意したモデルは、起動するときに指定します（[3](#3-モデルを指定して起動する)）。指定しなければ、いつもどおりSmallで起動します。
 
@@ -262,6 +263,72 @@ trpg-voice-bridge-mini.exe --data-dir .\data-drama3
 
 - （笑い）などの指示のあとで、文の残りを読まずに終わることがあります。モデルの性質で、GPUでもCPUでも起きます。同じ文とseedなら毎回同じになるので、気になる声は、声づくりのフォームでseedを変えてみてください。
 
+## 5. Irodori-TTS-v5-Smallを使う（試験的）
+
+[Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) は、Irodori-TTSの新しい版です。文の中に英語のタグ（`[calm]` や `<whisper>…</whisper>` など）を書いて演技を指示したり、声の説明と話し方を分けて指定したりできます。
+
+Mini 0.7.8までに入っているspeechでは、v5はダウンロードも読み込みもできません。
+
+### ダウンロードする
+
+[Large版](#2-large版をダウンロードする)と同じ方法です。Miniのフォルダで、次のように入力します。
+
+**macOS**（ターミナルで、[Anime版](#作る)と同じように `cd` してから）
+
+```bash
+SPEECH_MODEL_DIR="$PWD/models" ./runtime/speech/speech pull irodori-tts-v5
+```
+
+**Windows**（Miniのフォルダでコマンドプロンプトを開いて）
+
+```bat
+set SPEECH_MODEL_DIR=%CD%\models
+runtime\speech\speech.exe pull irodori-tts-v5
+```
+
+ソースから起動している場合は、`./runtime/speech/speech` を `.packaging/speech-runtime/speech` に置き換えて実行してください。
+
+- 最後に、保存した場所が表示されます。保存先は種類ごとに違い、`irodori-tts-v5`（Q8_0）なら `models/sakasegawa--Irodori-TTS-v5-Small-GGUF/b7e32a22…/Irodori-TTS-1.3B-v5-Q8_0.gguf` です。
+- 大きさとSHA-256を確かめてから保存します。途中で止まったときは、もう一度同じように入力すると、続きからダウンロードします。
+
+選べる種類は次のとおりです。
+
+| 指定                  | 大きさ         |
+| --------------------- | -------------- |
+| `irodori-tts-v5:q4_k` | 1.11GB         |
+| `irodori-tts-v5:q5_k` | 1.25GB         |
+| `irodori-tts-v5:q6_k` | 1.39GB         |
+| `irodori-tts-v5`      | 1.66GB（Q8_0） |
+| `irodori-tts-v5:f16`  | 2.75GB         |
+
+### 起動する
+
+ソースから使う場合は、リポジトリ直下で次を実行します。内蔵のspeech.cppが `models/` から上記のQ8_0を読み込み、Bridgeが `data-v5/` の声と設定を使います。
+
+```sh
+npm start -- --irodori-v5-gguf
+```
+
+この変更を含む配布版では、macOS は `./trpg-voice-bridge-mini --irodori-v5-gguf`、Windows は `trpg-voice-bridge-mini.exe --irodori-v5-gguf` です。ほかの量子化を試すには、環境変数 `TRPG_VOICE_BRIDGE_MINI_MODEL` に取得したGGUFのパスを指定し、同じオプションで起動します。
+
+**例：このリポジトリで v5 の Q4_K を試す（macOS）**
+
+1. リポジトリ直下で、初回だけ Q4_K を取得します。起動オプションによる自動ダウンロードはありません。
+
+   ```sh
+   SPEECH_MODEL_DIR="$PWD/models" ./.packaging/speech-runtime/speech pull irodori-tts-v5:q4_k
+   ```
+
+2. 下の引用符の中を、取得完了時に表示された Q4_K のファイルパスに置き換えて起動します。次回もこの起動コマンドで同じモデルを使えます。
+
+   ```sh
+   TRPG_VOICE_BRIDGE_MINI_MODEL="取得したGGUFのパス" npm start -- --irodori-v5-gguf
+   ```
+
+Q8_0 に戻すには、`npm start -- --irodori-v5-gguf` で起動します。どちらも `data-v5/` のキャラ設定と参照音声を使います。
+
+声作りフォームで指定した「声の説明」は参照音声を作るときに使います。チャットではその音声でキャラの声を指定し、話し方と文中のタグで演技を指示します。たとえば `（笑いをこらえて）本当に？` は `[stifled laugh]本当に？` として生成します。ステップ数の既定は40です。
+
 ## 注意
 
 - モデルのライセンスと利用上の制限（モデルカードの記載）に従ってください。
@@ -269,6 +336,7 @@ trpg-voice-bridge-mini.exe --data-dir .\data-drama3
   - Yomi版：MITライセンスです（[モデルカード](https://huggingface.co/takuma104/Irodori-TTS-v4.1-Small-Yomi)）。
   - Large版：[Gemma Terms of Use](https://ai.google.dev/gemma/terms) です（[モデルカード](https://huggingface.co/Aratako/Irodori-TTS-v4-Large)）。
   - Drama-3-Japanese：Fish Audio Community License です（[モデルカード](https://huggingface.co/Aratako/Drama-3-Japanese)）。
+  - v5：MITライセンスで、Smallと同じ利用上の制限があります（[モデルカード](https://huggingface.co/Aratako/Irodori-TTS-v5-Small)）。
 - Anime版のモデルカードには、声の説明と絵文字の効き方がSmallと違う場合がある、と書かれています。Miniの声の説明や、（怒り）などの演技の指示の効き方が変わることがあります。
 - 音声を作るときのステップ数（最初は12）は、Smallで聴き比べて決めた値です。ほかのモデルで聞こえ方が気になるときは、`--steps` で変えてみてください。
 - [README](README.md#利用上の注意)の「利用上の注意」も守ってください。

@@ -37,7 +37,7 @@ export const hash = (x) =>
   createHash("sha256")
     .update(typeof x === "string" ? x : canonical(x))
     .digest("hex");
-export function participantMessageSchema(input) {
+export function participantMessageSchema(input, v5 = false) {
   check(
     id(input?.characterId) &&
       id(input?.clientMessageId) &&
@@ -48,12 +48,12 @@ export function participantMessageSchema(input) {
     typeof input.text === "string" &&
       input.text.trim() &&
       [...input.text].length <= 500 &&
-      !/[<>\u0000]/.test(input.text),
+      !(v5 ? /\u0000/ : /[<>\u0000]/).test(input.text),
     "本文は500文字以内のプレーンテキストが必要です",
   );
   return input;
 }
-export function eventSchema(e) {
+export function eventSchema(e, v5 = false) {
   check(
     e?.schemaVersion === 1 && id(e.eventId) && id(e.roomId) && id(e.sessionId),
     "イベント識別子が不正です",
@@ -88,7 +88,7 @@ export function eventSchema(e) {
     str(e.text, 2000) &&
       e.text.trim() &&
       [...e.text].length <= 500 &&
-      !/[<>\u0000]/.test(e.text),
+      !(v5 ? /\u0000/ : /[<>\u0000]/).test(e.text),
     "本文は500文字以内のプレーンテキストが必要です",
   );
   check(
@@ -110,11 +110,15 @@ export const eventKey = (e) =>
   ]);
 // A line a voice is heard with, as the voice design form takes it: the sample
 // a voice is made from and, for its reference, the words that recording says.
-export const sampleText = (x) =>
+export const sampleText = (x, v5 = false) =>
   typeof x === "string" &&
   x.trim().length > 0 &&
   [...x].length <= 500 &&
-  !/[<>\u0000-\u001f\u007f]/.test(x);
+  !(
+    v5
+      ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
+      : /[<>\u0000-\u001f\u007f]/
+  ).test(x);
 export function voiceSchema(v) {
   check(v && typeof v === "object" && !Array.isArray(v), "声の設定が必要です");
   const supported = [
@@ -127,8 +131,16 @@ export function voiceSchema(v) {
     "speed",
     "steps",
     "cfgScaleText",
+    "v5Steps",
+    "cfgScaleVoice",
+    "cfgScaleStyle",
+    "cfgScaleTag",
     "cfgScaleCaption",
     "cfgScaleSpeaker",
+    // v5's Style caption for a line that names no delivery of its own. A
+    // voice without it holds no such key.
+    "style",
+    "sampleStyle",
     // Mini's 感情ブースト. A voice without it holds no such key.
     "emotionBoost",
     // The line the voice was last heard with when it was made. A voice made
@@ -139,7 +151,15 @@ export function voiceSchema(v) {
     Object.keys(v).every((k) => supported.includes(k)),
     "未対応の音声パラメーターです",
   );
-  check(v.sample === undefined || sampleText(v.sample), "試聴セリフが不正です");
+  check(
+    v.sampleStyle === undefined ||
+      (typeof v.sampleStyle === "string" && [...v.sampleStyle].length <= 200),
+    "試聴の話し方は200文字以内です",
+  );
+  check(
+    v.sample === undefined || sampleText(v.sample, v.sampleStyle !== undefined),
+    "試聴セリフが不正です",
+  );
   check(
     v.emotionBoost === undefined || v.emotionBoost === true,
     "感情ブーストの設定が不正です",
@@ -168,7 +188,26 @@ export function voiceSchema(v) {
       v.steps <= 100,
     "速度・ステップ数が範囲外です",
   );
-  for (const key of ["cfgScaleText", "cfgScaleCaption", "cfgScaleSpeaker"])
+  check(
+    v.style === undefined ||
+      (typeof v.style === "string" &&
+        v.style.trim().length > 0 &&
+        [...v.style].length <= 200),
+    "いつもの話し方は200文字以下です",
+  );
+  check(
+    v.v5Steps === undefined ||
+      (Number.isInteger(v.v5Steps) && v.v5Steps >= 1 && v.v5Steps <= 100),
+    "v5のステップ数は1〜100です",
+  );
+  for (const key of [
+    "cfgScaleText",
+    "cfgScaleCaption",
+    "cfgScaleSpeaker",
+    "cfgScaleVoice",
+    "cfgScaleStyle",
+    "cfgScaleTag",
+  ])
     if (v[key] !== undefined && v[key] !== null)
       check(
         Number.isFinite(v[key]) && v[key] >= 0 && v[key] <= 10,

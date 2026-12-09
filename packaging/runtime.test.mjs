@@ -103,6 +103,22 @@ test("speech.cpp builds exist for the package targets and the pinned source only
     );
   assert.ok(!speechBuildMatches({}, pins, "darwin-arm64"));
   assert.ok(!speechBuildMatches(undefined, pins, "darwin-arm64"));
+  // A build records the patches it was made with; one made with others, or
+  // without the ones expected, is not the pinned build.
+  const patches = [{ name: "fix", sha256: "1".repeat(64) }];
+  assert.ok(
+    speechBuildMatches({ ...info, patches }, pins, "darwin-arm64", patches),
+  );
+  assert.ok(!speechBuildMatches(info, pins, "darwin-arm64", patches));
+  assert.ok(
+    !speechBuildMatches(
+      { ...info, patches: [{ ...patches[0], sha256: "2".repeat(64) }] },
+      pins,
+      "darwin-arm64",
+      patches,
+    ),
+  );
+  assert.ok(!speechBuildMatches({ ...info, patches }, pins, "darwin-arm64"));
 });
 
 test("the Vulkan build runs on the GPU and a missing loader is named", () => {
