@@ -24,6 +24,20 @@ export const DRAMA_VOICE_CONFIRMATION =
   "はじめまして！これからこの声でお話しします。よろしくお願いします！";
 // The line a voice of the model's family, as voiceConstraints() gives it, is
 // first heard with.
+export const IRODORI_V5_VOICE_CONFIRMATION =
+  "やあ、来てくれたんだね！ それで、今日はどこへ行こうか？";
+
+export const V5_SAMPLE_STYLE = "自然な会話調。呼びかけと質問に抑揚をつける。";
+
 export function voiceConfirmation(family) {
+  if (family === "irodori-v5") return IRODORI_V5_VOICE_CONFIRMATION;
   return family === "drama3" ? DRAMA_VOICE_CONFIRMATION : VOICE_CONFIRMATION;
+}
+// A v5 voice made again from a description keeps its seed and its settings
+// for reading. It is heard without its reference and from the line a voice is
+// first heard with, as the line it was saved with may be what made it flat.
+export function remakeVoice(voice) {
+  const settings = structuredClone(voice);
+  delete settings.sample;
+  return { ...settings, voiceId: "none" };
 }

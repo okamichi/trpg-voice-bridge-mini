@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, initialConfig } from "../src/store.mjs";
@@ -25,11 +25,12 @@ function setup(t, options = {}) {
     edits = [],
     errors = [];
   const engine = new Engine(store, {
+    resolveProvider: options.resolveProvider,
     fetchImpl: async (url, init = {}) => {
       if (url.endsWith("/v1/audio/speech")) {
         generations.push(JSON.parse(init.body));
-        if (options.generate) await options.generate();
-        return new Response(mockWav());
+        const wav = await options.generate?.(generations.at(-1));
+        return new Response(wav ?? mockWav());
       }
       if (init.method === "POST") {
         uploads.push(Buffer.from(await init.body.get("file").arrayBuffer()));
@@ -758,4 +759,278 @@ test("a confirmed voice keeps the line it was heard with, and its new reference 
   assert.equal(again.sample, "お待たせしました。");
   assert.ok(!("sample" in again.voice));
   await f.act(again, "cancel");
+});
+
+const v5Setup = (t, options = {}) =>
+  setup(t, {
+    ...options,
+    resolveProvider: (saved) => ({ ...saved, irodoriV5: true, steps: 32 }),
+  });
+// The labels of the design message's buttons, row by row.
+const rows = (f) =>
+  f.edits.at(-1).components.map((row) => row.components.map((c) => c.label));
+const modalKeys = async (f, s, action) =>
+  (await f.act(s, action))[0].components.map(
+    (row) => row.components[0].custom_id,
+  );
+const savedVoice = (f) =>
+  f.store.config.voiceProfiles.find(
+    (v) => v.id === f.store.config.characters[0].voiceProfileId,
+  );
+
+test("v5 registers the original candidate after trying another line", async (t) => {
+  const f = v5Setup(t);
+  const s = await f.ready(f.send().orderId);
+  assert.equal(s.mode, "reference");
+  assert.match(f.edits.at(-1).content, /alfredの声を作る\*\*/);
+  assert.match(f.edits.at(-1).content, /この候補がalfredの声になります。/);
+  assert.deepEqual(rows(f), [
+    [
+      "入力を編集",
+      "詳細設定",
+      "別の候補を聴く",
+      "保存済みの声から選ぶ",
+      "ほかのキャラの声を使う",
+    ],
+    ["別のセリフで試す"],
+    ["この声に決める", "取消"],
+  ]);
+  const first = f.generations.at(-1);
+  assert.equal(first.voice, "none");
+  assert.equal(first.irodori.voice_caption, "イケオジボイス。");
+  assert.match(first.irodori.style_caption, /抑揚/);
+  assert.deepEqual(await modalKeys(f, s, "source"), [
+    "caption",
+    "sampleStyle",
+    "sample",
+  ]);
+  assert.deepEqual(await modalKeys(f, s, "advanced"), [
+    "seed",
+    "cfgScaleVoice",
+  ]);
+  // The settings for reading are another form's.
+  assert.match((await f.act(s, "basic"))[0].content, /未対応の操作です/);
+  await f.act(s, "advancedSave", {
+    fields: { seed: "123", cfgScaleVoice: "2" },
+  });
+  await f.act(s, "sourceSave", {
+    fields: {
+      caption: "低い声",
+      seed: "123",
+      cfgScaleVoice: "2",
+      sample: "（演技：明るく）（喜び）やあ！",
+    },
+  });
+  const preview = f.generations.at(-1);
+  assert.equal(preview.voice, "none");
+  assert.equal(preview.input, "[cheerful]やあ！");
+  assert.equal(preview.irodori.seed, 123);
+  assert.equal(preview.irodori.cfg_scale_voice, 2);
+  assert.equal(preview.irodori.voice_caption, "低い声");
+  assert.equal(preview.irodori.style_caption, "明るく");
+  const original = s.wav;
+  await f.act(s, "trialSave", {
+    fields: { trialText: "（囁き）別の文だよ。" },
+  });
+  const trial = f.generations.at(-1);
+  assert.match(trial.irodori.ref_wav, /trial-.*\.wav$/);
+  assert.equal(trial.irodori.voice_caption, undefined);
+  assert.equal(trial.input, "<whisper>別の文だよ。</whisper>");
+  assert.equal(s.wav, original);
+  assert.equal(existsSync(trial.irodori.ref_wav), false);
+  await f.act(s, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  const saved = savedVoice(f);
+  assert.match(saved.voiceId, /^chat-/);
+  assert.equal(saved.caption, "低い声");
+  assert.equal(saved.seed, "123");
+  assert.equal(saved.cfgScaleVoice, 2);
+  assert.equal(saved.sample, "（演技：明るく）（喜び）やあ！");
+  const ledger = f.engine.references.store.read();
+  assert.equal(
+    ledger.voices[saved.voiceId].transcript,
+    "（演技：明るく）（喜び）やあ！",
+  );
+});
+
+test("v5 changes how a voice reads with its reference kept, heard with the reference's words", async (t) => {
+  const f = v5Setup(t);
+  const made = await f.ready(f.send().orderId);
+  await f.act(made, "advancedSave", { fields: { seed: "123" } });
+  await f.act(made, "sourceSave", {
+    fields: {
+      caption: "低い声",
+      seed: "123",
+      sample: "（演技：明るく）（喜び）やあ！",
+    },
+  });
+  await f.act(made, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  const before = savedVoice(f);
+  const character = f.store.config.characters[0];
+  const { orderId } = f.engine.chatVoices.design(
+    character,
+    { run: (task, valid) => f.design.open(task, valid) },
+    { base: before, mode: "settings" },
+  );
+  const s = await f.ready(orderId);
+  assert.equal(s.mode, "settings");
+  assert.match(f.edits.at(-1).content, /alfredの声の設定\*\*/);
+  assert.match(
+    f.edits.at(-1).content,
+    /声はそのままです。保存しても声は替わりません。/,
+  );
+  assert.deepEqual(rows(f), [
+    ["基本設定", "効き具合（CFG）"],
+    ["この設定で保存", "取消"],
+  ]);
+  // The reference's words less the delivery written for the whole line.
+  const first = f.generations.at(-1);
+  assert.equal(first.input, "[cheerful]やあ！");
+  assert.equal(first.irodori.ref_wav.endsWith(`${before.voiceId}.wav`), true);
+  assert.equal(first.irodori.voice_caption, undefined);
+  assert.deepEqual(await modalKeys(f, s, "basic"), [
+    "name",
+    "style",
+    "speed",
+    "v5Steps",
+  ]);
+  assert.deepEqual(await modalKeys(f, s, "advanced"), [
+    "cfgScaleText",
+    "cfgScaleSpeaker",
+    "cfgScaleStyle",
+    "cfgScaleTag",
+  ]);
+  for (const action of ["source", "refs0", "voices0"])
+    assert.match((await f.act(s, action))[0].content, /未対応の操作です/);
+  // v5 shortens the speech for a faster one: past 1.2 a line is cut off.
+  const basic = (await f.act(s, "basic"))[0].components.map(
+    (row) => row.components[0],
+  );
+  assert.equal(
+    basic.find((field) => field.custom_id === "speed").label,
+    "話す速度（0.8〜1.2）",
+  );
+  const generated = f.generations.length;
+  assert.match(
+    (
+      await f.act(s, "basicSave", {
+        fields: { name: "門番", speed: "1.5", v5Steps: "40" },
+      })
+    )[0].content,
+    /話す速度は0.8〜1.2で指定してください/,
+  );
+  assert.equal(f.generations.length, generated);
+  await f.act(s, "basicSave", {
+    fields: {
+      name: "門番",
+      style: "落ち着いた話し方。",
+      speed: "0.9",
+      v5Steps: "17",
+    },
+  });
+  await f.act(s, "advancedSave", {
+    fields: {
+      cfgScaleText: "0",
+      cfgScaleSpeaker: "4",
+      cfgScaleStyle: "6",
+      cfgScaleTag: "7",
+    },
+  });
+  const preview = f.generations.at(-1);
+  assert.equal(preview.input, "[cheerful]やあ！");
+  assert.equal(preview.speed, 0.9);
+  assert.deepEqual(
+    { ...preview.irodori, ref_wav: undefined },
+    {
+      seed: 123,
+      num_steps: 17,
+      cfg_scale_text: 0,
+      cfg_scale_speaker: 4,
+      cfg_scale_style: 6,
+      cfg_scale_tag: 7,
+      ref_wav: undefined,
+      style_caption: "落ち着いた話し方。",
+    },
+  );
+  await f.act(s, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  const after = savedVoice(f);
+  assert.equal(after.voiceId, before.voiceId, "the reference stays");
+  assert.equal(after.sample, before.sample, "and so do its words");
+  assert.equal(after.name, "門番");
+  assert.equal(after.style, "落ち着いた話し方。");
+  assert.equal(after.v5Steps, 17);
+  assert.equal(after.cfgScaleSpeaker, 4);
+});
+
+test("v5 makes a voice again from a description with its seed and its settings", async (t) => {
+  const f = v5Setup(t);
+  const made = await f.ready(f.send().orderId);
+  await f.act(made, "advancedSave", { fields: { seed: "123" } });
+  await f.act(made, "sourceSave", {
+    fields: { caption: "低い声", seed: "123", sample: "やあ。" },
+  });
+  await f.act(made, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  const before = savedVoice(f);
+  f.store.change((config) => {
+    const voice = config.voiceProfiles.find((v) => v.id === before.id);
+    voice.style = "落ち着いた話し方。";
+  });
+  const s = await f.ready(f.send("（ブリッジ声登録）高い声。").orderId);
+  assert.equal(s.mode, "reference");
+  assert.match(f.edits.at(-1).content, /alfredの声を作り直す\*\*/);
+  assert.equal(s.voice.seed, "123");
+  assert.equal(s.voice.style, "落ち着いた話し方。");
+  assert.equal(s.voice.voiceId, "none");
+  // Not the saved line, which may be what made the voice flat.
+  assert.match(s.sample, /^やあ/);
+  const preview = f.generations.at(-1);
+  assert.equal(preview.voice, "none");
+  assert.equal(preview.irodori.voice_caption, "高い声。");
+  await f.act(s, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  assert.notEqual(savedVoice(f).voiceId, before.voiceId);
+});
+
+test("reroll changes the seed; failed trial retries against the same candidate", async (t) => {
+  let fail = true;
+  let candidate;
+  const f = v5Setup(t, {
+    generate: (body) => {
+      if (!body.irodori.ref_wav) return mockWav();
+      assert.deepEqual(readFileSync(body.irodori.ref_wav), candidate);
+      if (fail) throw Error("test failure");
+      const wav = Buffer.from(candidate);
+      wav[wav.length - 1] ^= 1;
+      return wav;
+    },
+  });
+  const s = await f.ready(f.send().orderId);
+  const firstSeed = s.voice.seed;
+  await f.act(s, "reroll");
+  assert.notEqual(s.voice.seed, firstSeed);
+  candidate = s.wav;
+  await f.act(s, "trialSave", {
+    fields: { trialText: "（演技：小声）（間）待って。" },
+  });
+  assert.equal(s.dirty, true);
+  assert.equal(
+    (await f.act(s, "confirm"))[0].content,
+    "音声ができてから押してください",
+  );
+  fail = false;
+  await f.act(s, "generate");
+  assert.equal(s.dirty, false);
+  assert.notDeepEqual(s.upload, candidate);
+  assert.equal(s.wav, candidate);
+  await f.act(s, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  const saved = savedVoice(f);
+  const entry = f.engine.references.store.read().voices[saved.voiceId];
+  assert.deepEqual(
+    f.engine.references.store.wav(saved.voiceId, entry.sha256),
+    candidate,
+  );
 });

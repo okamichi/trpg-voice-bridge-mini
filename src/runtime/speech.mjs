@@ -92,12 +92,14 @@ export function speechTarget(platform = process.platform, arch = process.arch) {
 }
 
 // Whether a package:speech build (its build.json) is for this target and the
-// pinned speech.cpp and ggml sources (speech-lock.json).
-export function speechBuildMatches(info, pins, target) {
+// pinned speech.cpp and ggml sources (speech-lock.json), with the patches
+// packaging/speech-patches.mjs records.
+export function speechBuildMatches(info, pins, target, patches = []) {
   return (
     info?.target === target &&
     info.speech?.commit === pins.speech.commit &&
-    info.ggml?.commit === pins.ggml.commit
+    info.ggml?.commit === pins.ggml.commit &&
+    JSON.stringify(info.patches ?? []) === JSON.stringify(patches)
   );
 }
 

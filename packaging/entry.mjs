@@ -41,6 +41,7 @@ async function selfTest() {
 }
 
 runMini({
+  v5DataDir: join(dirname(process.execPath), "data-v5"),
   version: () => JSON.parse(readAsset("build-info.json")).version,
   selfTest,
   layout: () => {

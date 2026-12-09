@@ -437,7 +437,10 @@
             if (message.channel !== target) continue;
             const time = api.timestamp(message.createdAt);
             if (time === null) continue;
-            const data = time > connectedAt ? api.dialogue(message) : null;
+            const data =
+              time > connectedAt
+                ? api.dialogue(message, settings.irodoriV5)
+                : null;
             if (!data) {
               seen.add(id);
               if (seen.size > 20000)

@@ -15,6 +15,7 @@
 *.sqlite*
 node_modules/
 data/
+/data-v5/
 .packaging/
 dist/
 developments/

@@ -19,6 +19,7 @@ import { assertPackagePrivacy, snapshotUpstreamBinaries } from "./privacy.mjs";
 import { supplementLicenses } from "./licenses.mjs";
 import { checkProjectVersion } from "./version.mjs";
 import { speechBuildMatches, speechTarget } from "../src/runtime/speech.mjs";
+import { speechPatchRecord } from "./speech-patches.mjs";
 import { MINI_MODEL } from "../mini/model.mjs";
 import { sha256File } from "./hash.mjs";
 
@@ -77,7 +78,7 @@ const speechInfo = JSON.parse(readFileSync(join(speechDir, "build.json")));
 const speechPins = JSON.parse(
   readFileSync(join(root, "packaging/speech-lock.json")),
 );
-if (!speechBuildMatches(speechInfo, speechPins, target))
+if (!speechBuildMatches(speechInfo, speechPins, target, speechPatchRecord()))
   throw Error("Run package:speech for this target and pinned source first");
 cpSync(speechDir, join(stage, "runtime/speech"), { recursive: true });
 const bundle = join(work, "bridge.cjs");
@@ -180,12 +181,20 @@ collectLicenses(join(root, "node_modules/ws"), "ws");
 notices.push(...supplementLicenses(join(runtime, "node_modules"), licenses));
 mkdirSync(join(stage, "runtime/models"));
 cpSync(model, join(stage, "runtime/models", MINI_MODEL.file));
+cpSync(
+  join(root, "packaging/licenses/Japanese-WordNet-LICENSE"),
+  join(licenses, "Japanese-WordNet-LICENSE"),
+);
+cpSync(
+  join(root, "packaging/licenses/Irodori-TTS-tags-LICENSE"),
+  join(licenses, "Irodori-TTS-tags-LICENSE"),
+);
 cpSync(join(root, "packaging/licenses/model"), join(licenses, "model"), {
   recursive: true,
 });
 writeFileSync(
   join(licenses, "THIRD-PARTY-NOTICES"),
-  `Node.js: Node.js-LICENSE\nBundled ws and external Discord production dependencies:\n${notices.sort().join("\n")}\nSupplement sources: supplemental-license-sources.json\nspeech.cpp and ggml: ../runtime/speech/speech.cpp-LICENSE, ../runtime/speech/ggml-LICENSE\nspeech.cpp vendor notices: ../runtime/speech/licenses/\nVoice model ${MINI_MODEL.file} (${MINI_MODEL.repository} at ${MINI_MODEL.revision}): model/NOTICE.txt, model/LICENSE-MIT, model/LICENSE-APACHE-2.0, model/LICENSE-modernbert-ja-310m\nVersions and integrity: runtime/discord/package-lock.json and build-info.json\n`,
+  `Node.js: Node.js-LICENSE\nIrodori-TTS tag catalog: Irodori-TTS-tags-LICENSE\nJapanese WordNet (reviewed v5 cue aliases): Japanese-WordNet-LICENSE\nBundled ws and external Discord production dependencies:\n${notices.sort().join("\n")}\nSupplement sources: supplemental-license-sources.json\nspeech.cpp and ggml: ../runtime/speech/speech.cpp-LICENSE, ../runtime/speech/ggml-LICENSE\nspeech.cpp vendor notices: ../runtime/speech/licenses/\nVoice model ${MINI_MODEL.file} (${MINI_MODEL.repository} at ${MINI_MODEL.revision}): model/NOTICE.txt, model/LICENSE-MIT, model/LICENSE-APACHE-2.0, model/LICENSE-modernbert-ja-310m\nVersions and integrity: runtime/discord/package-lock.json and build-info.json\n`,
 );
 execFileSync(exe, ["--self-test"], { cwd: work, stdio: "inherit" });
 assertPackagePrivacy(stage, root, upstreamBinaries);

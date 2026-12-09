@@ -1,5 +1,5 @@
-import { accessSync, constants, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { accessSync, constants, lstatSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { exposed, platformBackends } from "../src/runtime/settings.mjs";
@@ -9,7 +9,7 @@ import { speechModel } from "../src/tts-api.mjs";
 import { modelFamily } from "../src/voice-constraints.mjs";
 import { createMini } from "./app.mjs";
 import { inviteUrl } from "./discord.mjs";
-import { MINI_STEPS } from "./model.mjs";
+import { V5_Q8_MODEL, MINI_STEPS } from "./model.mjs";
 
 const TOKEN_ENV = "TRPG_VOICE_BRIDGE_DISCORD_TOKEN";
 // SpeechRuntime's default wait suits Irodori's 0.9 GB. A model of tens of
@@ -60,6 +60,7 @@ export async function runMini({
   args = process.argv.slice(2),
   version,
   selfTest,
+  v5DataDir,
   layout,
 }) {
   const { values } = parseArgs({
@@ -73,11 +74,13 @@ export async function runMini({
       "tts-port": { type: "string" },
       steps: { type: "string" },
       "tts-backend": { type: "string" },
+      "irodori-v5": { type: "boolean" },
+      "irodori-v5-gguf": { type: "boolean" },
     },
   });
   if (values.help) {
     console.log(
-      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)`,
+      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data-v5・既定TTSポート8089)\n--irodori-v5-gguf (内蔵speech.cpp・Q8_0・保存先 data-v5)`,
     );
     return;
   }
@@ -89,11 +92,36 @@ export async function runMini({
     await selfTest();
     return;
   }
-  const place = layout();
-  const dataDir = resolve(values["data-dir"] ?? place.dataDir);
+  const external = Boolean(values["irodori-v5"]);
+  const nativeV5 = Boolean(values["irodori-v5-gguf"]);
+  const v5 = external || nativeV5;
+  if (external && nativeV5)
+    throw exposed("v5の起動方式は一つだけ選んでください");
+  if (nativeV5 && values["data-dir"] !== undefined)
+    throw exposed("--irodori-v5-gguf の保存先は data-v5 です");
+  if (
+    external &&
+    (values["data-dir"] !== undefined || values["tts-backend"] !== undefined)
+  )
+    throw exposed(
+      "--irodori-v5 は専用の保存先 data-v5 と外部TTSを使います。--data-dir、--tts-backend は省いてください",
+    );
+  const place = external ? null : layout();
+  if (nativeV5) {
+    place.model = resolve(
+      process.env.TRPG_VOICE_BRIDGE_MINI_MODEL ??
+        join(dirname(resolve(v5DataDir)), V5_Q8_MODEL),
+    );
+    place.modelHint = "models.md の v5 用取得手順を確認してください。";
+  }
   const bridgePort = port(values.port, 8090, "ポート");
-  const ttsPort = port(values["tts-port"], 18088, "TTSポート");
-  const steps = values.steps === undefined ? MINI_STEPS : Number(values.steps);
+  const ttsPort = port(
+    values["tts-port"],
+    external ? 8089 : 18088,
+    "TTSポート",
+  );
+  const steps =
+    values.steps === undefined ? (v5 ? 40 : MINI_STEPS) : Number(values.steps);
   if (!Number.isInteger(steps) || steps < 1 || steps > 100)
     throw exposed("--steps は1～100の整数で指定してください");
   const backends = platformBackends();
@@ -104,15 +132,25 @@ export async function runMini({
     throw exposed(`--tts-backend は${backends.join("、")}から指定してください`);
   let modelBytes;
   try {
-    const stat = statSync(place.model);
-    if (!stat.isFile()) throw Error();
-    accessSync(place.model, constants.R_OK);
-    modelBytes = stat.size;
+    if (place) {
+      const stat = statSync(place.model);
+      if (!stat.isFile()) throw Error();
+      accessSync(place.model, constants.R_OK);
+      modelBytes = stat.size;
+    }
   } catch {
     throw exposed(
       `音声モデルが見つかりません（${place.model}）。${place.modelHint}`,
     );
   }
+  // The v5 experiment never opens the bundled model's data directory.
+  const dataDir = !v5
+    ? resolve(values["data-dir"] ?? place.dataDir)
+    : resolve(v5DataDir);
+  if (v5 && lstatSync(dataDir, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw exposed(
+      `Irodori-TTS v5 の保存先には通常のディレクトリを使ってください（${dataDir}）`,
+    );
   checkDataDir(dataDir);
   await probePort(bridgePort, "127.0.0.1");
 
@@ -134,13 +172,22 @@ export async function runMini({
     await created.acquire();
     return created;
   };
-  let runtime = await openSpeech(values["tts-backend"] ?? backends[0]);
+  const externalProvider = {
+    type: "irodori",
+    baseUrl: `http://127.0.0.1:${ttsPort}`,
+    model: "irodori-tts",
+    irodoriV5: true,
+    steps,
+  };
+  let runtime = external
+    ? null
+    : await openSpeech(values["tts-backend"] ?? backends[0]);
   let mini, stopping;
   const stop = () =>
     (stopping ??= (async () => {
       for (const name of ["SIGINT", "SIGTERM"]) process.off(name, signal);
       await mini?.close();
-      await runtime.close();
+      await runtime?.close();
     })());
   const signal = () => {
     console.log("\n終了しています…");
@@ -163,32 +210,62 @@ export async function runMini({
   try {
     // The bot greets with a generated line, so the model is loaded before the
     // bot logs in.
-    await startSpeech();
-    // Without --tts-backend, a PC with no usable GPU gets the CPU build.
-    if (
-      runtime.status === "error" &&
-      !stopping &&
-      values["tts-backend"] === undefined &&
-      runtime.settings.active.backend === "vulkan"
-    ) {
-      console.log("GPU（Vulkan）版を使えないため、CPU版で起動します。");
-      await runtime.close();
-      runtime = await openSpeech("cpu");
+    if (external) {
+      try {
+        const response = await fetch(`${externalProvider.baseUrl}/health`, {
+          signal: AbortSignal.timeout(5000),
+        });
+        const health = await response.json();
+        if (
+          !response.ok ||
+          health.model?.id !== externalProvider.model ||
+          !/Irodori-TTS-v5/i.test(health.model.hf_checkpoint ?? "")
+        )
+          throw Error();
+      } catch {
+        throw exposed(
+          `Irodori-TTS v5 サーバーを確認できませんでした（${externalProvider.baseUrl}）`,
+        );
+      }
+    } else {
       await startSpeech();
+      // Without --tts-backend, a PC with no usable GPU gets the CPU build.
+      if (
+        runtime.status === "error" &&
+        !stopping &&
+        values["tts-backend"] === undefined &&
+        runtime.settings.active.backend === "vulkan"
+      ) {
+        console.log("GPU（Vulkan）版を使えないため、CPU版で起動します。");
+        await runtime.close();
+        runtime = await openSpeech("cpu");
+        await startSpeech();
+      }
+      if (stopping) return;
+      if (runtime.status !== "ready")
+        throw exposed(`内蔵TTSを開始できませんでした。${runtime.error}`);
+      runtime.onFatal = signal;
     }
-    if (stopping) return;
-    if (runtime.status !== "ready")
-      throw exposed(`内蔵TTSを開始できませんでした。${runtime.error}`);
-    runtime.onFatal = signal;
+    if (v5) console.log(`Irodori-TTS v5 の保存先（${dataDir}）`);
     // The model is the one speech.cpp was started with. Without an answer,
     // Discord is told what suits Irodori; synthesis reports its own errors.
-    let family = null;
+    let family = v5 ? "irodori-v5" : null;
     try {
-      family = modelFamily(
-        await speechModel(runtime.provider({}), runtime.fetch),
-      );
+      if (runtime && !nativeV5)
+        family = modelFamily(
+          await speechModel(runtime.provider({}), runtime.fetch),
+        );
     } catch {
       /* Irodori's texts */
+    }
+    if (nativeV5) {
+      const model = await speechModel(runtime.provider({}), runtime.fetch);
+      if (
+        !model.speech.options?.some((option) => option.name === "voice_caption")
+      )
+        throw exposed(
+          "選択したGGUFはIrodori-TTS v5の声の説明に対応していません",
+        );
     }
     if (family === "drama3" && values.steps !== undefined)
       console.log("--steps はDrama 3では使われません。");
@@ -198,20 +275,30 @@ export async function runMini({
       ttsPort,
       steps,
       // The CPU build on every platform: a voice file is made on the CPU.
-      speech: [
+      speech: place && [
         join(
           place.speechDir,
           `speech${process.platform === "win32" ? ".exe" : ""}`,
         ),
       ],
-      model: place.model,
+      model: place?.model,
       family,
       localOrigin: `http://127.0.0.1:${bridgePort}`,
-      tts: () => ({ status: runtime.status, error: runtime.error }),
-      providerOptions: {
-        resolveProvider: (saved) => runtime.provider(saved),
-        fetchImpl: (...request) => runtime.fetch(...request),
-      },
+      tts: () =>
+        runtime
+          ? { status: runtime.status, error: runtime.error }
+          : { status: "ready" },
+      providerOptions: external
+        ? {
+            resolveProvider: () => externalProvider,
+          }
+        : {
+            resolveProvider: (saved) =>
+              runtime.provider(
+                nativeV5 ? { ...saved, irodoriV5: true, steps } : saved,
+              ),
+            fetchImpl: (...request) => runtime.fetch(...request),
+          },
     });
     await new Promise((done, fail) => {
       mini.app.server.once("error", fail);

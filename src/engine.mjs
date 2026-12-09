@@ -4,6 +4,7 @@ import { VOICE_CONFIRMATION } from "./voice-defaults.mjs";
 import { EventEmitter } from "node:events";
 import { randomUUID, createHmac } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   unlinkSync,
@@ -22,7 +23,8 @@ import {
   participantMessageSchema,
 } from "./contracts.mjs";
 import { synthesize, inspectWav, AUDIO_LIMIT } from "./provider.mjs";
-import { splitLongUtterance } from "./sentences.mjs";
+import { splitV5Utterance } from "./irodori-v5.mjs";
+import { MAX_PARTS, splitLongUtterance } from "./sentences.mjs";
 import {
   AUDIO_FORMATS,
   DEFAULT_AUDIO_FORMAT,
@@ -203,10 +205,14 @@ export class Engine extends EventEmitter {
           ? body.diagnostic.slice(0, 300)
           : "",
     });
-    return { ...this.metadata(), accepting: this.accepting };
+    return {
+      ...this.metadata(),
+      accepting: this.accepting,
+      ...(this.config.provider.irodoriV5 ? { irodoriV5: true } : {}),
+    };
   }
   ingress(e, collectorId) {
-    eventSchema(e);
+    eventSchema(e, this.config.provider.irodoriV5);
     // Bridge Mini tells speakers apart by name alone; it rewrites the speaker
     // here, before the event is fingerprinted or matched to a character.
     if (this.options.identify) e = this.options.identify(e, this.store);
@@ -311,7 +317,7 @@ export class Engine extends EventEmitter {
       "セッションが失効しています",
       409,
     );
-    participantMessageSchema(input);
+    participantMessageSchema(input, this.config.provider.irodoriV5);
     const key = canonical([
       "participant",
       this.config.roomId,
@@ -456,11 +462,17 @@ export class Engine extends EventEmitter {
       };
     let parts;
     try {
-      parts = splitLongUtterance(
-        text,
-        this.config.sentenceSplitThresholdChars,
-        this.options.family,
-      );
+      parts = this.config.provider.irodoriV5
+        ? splitV5Utterance(
+            text,
+            this.config.sentenceSplitThresholdChars,
+            MAX_PARTS,
+          )
+        : splitLongUtterance(
+            text,
+            this.config.sentenceSplitThresholdChars,
+            this.options.family,
+          );
     } catch {
       parts = [{ text, display: text.trim() }];
     }
@@ -703,7 +715,7 @@ export class Engine extends EventEmitter {
         o.onStart?.();
         if (Date.now() - o.created > 180000)
           throw new Error("試聴待機の期限切れ");
-        const { model } = this.references.needsPreparation(
+        const { model, referencePath } = this.references.needsPreparation(
           o.provider,
           o.voice.voiceId,
         )
@@ -711,15 +723,28 @@ export class Engine extends EventEmitter {
           : {};
         o.signal?.throwIfAborted();
         if (this.closed) throw Error("アプリ終了で中断しました");
-        const wav = await synthesize(o.text, o.voice, o.provider, {
-          ...this.options,
-          model,
-          signal: o.signal,
-          deliveryCaptionMode: o.deliveryCaptionMode,
-        });
-        inspectWav(wav);
-        this.lastError = null;
-        o.resolve(wav);
+        const draftPath =
+          o.candidateWav && join(this.audioDir, `trial-${randomUUID()}.wav`);
+        try {
+          if (draftPath)
+            writeFileSync(draftPath, o.candidateWav, {
+              mode: 0o600,
+              flag: "wx",
+            });
+          const wav = await synthesize(o.text, o.voice, o.provider, {
+            ...this.options,
+            model,
+            referencePath: draftPath || referencePath,
+            signal: o.signal,
+            fixedSeed: o.fixedSeed,
+            deliveryCaptionMode: o.deliveryCaptionMode,
+          });
+          inspectWav(wav);
+          this.lastError = null;
+          o.resolve(wav);
+        } finally {
+          if (draftPath && existsSync(draftPath)) unlinkSync(draftPath);
+        }
         return;
       }
       if (o.epoch !== this.playbackEpoch || o.status !== "queued") return;
@@ -732,7 +757,7 @@ export class Engine extends EventEmitter {
       check(!o.reuseAudioId || a, "再生音声が期限切れです", 409);
       if (!a) {
         const start = performance.now();
-        const { model } = this.references.needsPreparation(
+        const { model, referencePath } = this.references.needsPreparation(
           o.provider,
           o.voice.voiceId,
         )
@@ -751,6 +776,7 @@ export class Engine extends EventEmitter {
         const wav = await synthesize(o.text, o.voice, o.provider, {
           ...this.options,
           model,
+          referencePath,
           deliveryCaptionMode: o.deliveryCaptionMode,
         });
         o.generationMs = performance.now() - start;
@@ -864,6 +890,8 @@ export class Engine extends EventEmitter {
         registrationId: options.registrationId,
         signal: options.signal,
         onStart: options.onStart,
+        fixedSeed: options.fixedSeed,
+        candidateWav: options.candidateWav,
       };
       const cancelled = () => {
         const index = this.queue.indexOf(entry);

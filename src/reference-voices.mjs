@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { check } from "./contracts.mjs";
 import {
   ReferenceStore,
@@ -28,6 +29,24 @@ export class ReferenceVoices {
     );
     if (provider.type === "mock") return remote.voices;
     const { records, issues } = this.scan(provider);
+    if (provider.irodoriV5) {
+      const local = Object.keys(records)
+        .filter(
+          (id) => id !== this.uploadingId && !issues.some((p) => p.id === id),
+        )
+        .map((id) => ({ id, no_ref: false }));
+      return [
+        ...remote.voices.filter(
+          (voice) =>
+            !local.some(({ id }) => id === voice.id) &&
+            !(
+              provider.type === "speech" &&
+              /^trial-[a-f0-9]{24}$/.test(voice.id)
+            ),
+        ),
+        ...local,
+      ];
+    }
     for (const [id, entry] of Object.entries(records)) {
       if (id === this.uploadingId) continue;
       if (remote.voices.some((v) => v.id === id)) {
@@ -164,6 +183,15 @@ export class ReferenceVoices {
     check(!this.closed, "アプリ終了中です", 503);
     signal = this.signal(signal);
     const initial = this.scan(provider);
+    if (provider.irodoriV5 && provider.type !== "speech") {
+      const issue = initial.issues.find((item) => item.id === voiceId);
+      check(!issue, issue?.message, 409);
+      const entry =
+        Object.hasOwn(initial.records, voiceId) && initial.records[voiceId];
+      if (!entry) return {};
+      this.store.wav(voiceId, entry.sha256);
+      return { referencePath: join(this.store.dir, `${voiceId}.wav`) };
+    }
     // Irodori needs no extra round-trip for synthesis without a managed voice.
     if (
       voiceId &&
@@ -353,14 +381,15 @@ export class ReferenceVoices {
           );
           task.saved = Boolean(this.store);
           try {
-            await uploadVoice(
-              task.provider,
-              task.voiceId,
-              task.wav,
-              this.fetch,
-              signal,
-              task.transcript,
-            );
+            if (!task.provider.irodoriV5 || task.provider.type === "speech")
+              await uploadVoice(
+                task.provider,
+                task.voiceId,
+                task.wav,
+                this.fetch,
+                signal,
+                task.transcript,
+              );
           } catch (error) {
             if (error.notRegistered && receipt) {
               this.store.rollback(receipt);

@@ -1,7 +1,12 @@
 import { currentVoiceConstraints } from "../src/voice-constraints.mjs";
 import { check, hash, sampleText, voiceSchema } from "../src/contracts.mjs";
 import { AUDIO_LIMIT, hasReferenceVoice } from "../src/provider.mjs";
-import { DRAMA_VOICE_CONFIRMATION } from "../src/voice-defaults.mjs";
+import {
+  newVoiceSeed,
+  V5_SAMPLE_STYLE,
+  voiceConfirmation,
+} from "../src/voice-defaults.mjs";
+import { V5_SPEED, withoutLineStyle } from "../src/irodori-v5.mjs";
 import { encodeOggOpus, loadOpus } from "../src/audio-format.mjs";
 
 const row = (...components) => ({ type: 1, components });
@@ -12,14 +17,41 @@ const button = (custom_id, label, disabled = false, style = 2) => ({
   disabled,
   style,
 });
-const basic = [
-  ["name", "声の名前", 200],
-  ["caption", "声の説明", 1000],
-  ["speed", "話す速度（0.5〜2）", 10],
-  ["sample", "試聴するセリフ", 500],
-];
+const nameField = ["name", "声の名前", 200];
+const captionField = ["caption", "声の説明", 1000];
+const speedField = ["speed", "話す速度（0.5〜2）", 10];
+const sampleField = ["sample", "試聴するセリフ", 500];
+const seedField = ["seed", "seed（0〜9223372036854775807）", 19];
+const basic = [nameField, captionField, speedField, sampleField];
+// v5 has two forms of design. One makes the voice's reference: what it is
+// made from is asked for, and the line heard last becomes the reference.
+// The other keeps the reference and changes how lines are read with it.
+const v5Forms = {
+  reference: {
+    source: [captionField, ["sampleStyle", "試聴の話し方", 200], sampleField],
+    advanced: [
+      seedField,
+      ["cfgScaleVoice", "声の説明CFG（空欄または0〜10）", 10],
+    ],
+    trial: [["trialText", "別のセリフ", 500]],
+  },
+  settings: {
+    basic: [
+      nameField,
+      ["style", "普段の話し方（発言全体の演技）", 200],
+      ["speed", `話す速度（${V5_SPEED.min}〜${V5_SPEED.max}）`, 10],
+      ["v5Steps", "生成ステップ数（1〜100）", 3],
+    ],
+    advanced: [
+      ["cfgScaleText", "本文CFG（空欄または0〜10）", 10],
+      ["cfgScaleSpeaker", "参照音声CFG（空欄または0〜10）", 10],
+      ["cfgScaleStyle", "発言全体の演技CFG（空欄または0〜10）", 10],
+      ["cfgScaleTag", "文中のタグCFG（空欄または0〜10）", 10],
+    ],
+  },
+};
 const advanced = [
-  ["seed", "seed（0〜9223372036854775807）", 19],
+  seedField,
   ["steps", "生成ステップ数（1〜100）", 3],
   ["cfgScaleText", "テキストCFG（空欄または0〜10）", 10],
   ["cfgScaleCaption", "説明CFG（空欄または0〜10）", 10],
@@ -34,6 +66,7 @@ const safe = (value) =>
 const DEFAULT_SAMPLE = "これからこの声でお話しします。";
 // Drama 3 takes a voice, a seed and the text, the description at its head.
 const drama = (s) => s.constraints?.family === "drama3";
+const v5 = (s) => Boolean(s.task.provider?.irodoriV5);
 
 // The bot and Engine live in the same process. Only Discord UI events cross
 // the network; neither a public Bridge URL nor an interaction webhook is used.
@@ -82,20 +115,69 @@ export class VoiceDesign {
       409,
     );
   }
+  // What the message says first and its first row of buttons: v5's two forms
+  // each say what their confirmation does.
+  heading(s, disabled) {
+    const name = safe(s.task.character.displayName);
+    if (s.mode === "settings")
+      return {
+        content: `**${name}の声の設定** — 候補 ${s.candidate}\n声はそのままです。保存しても声は替わりません。\n${safe(s.notice)}\n声の名前：${safe(s.voice.name)}`,
+        buttons: [
+          button(this.id(s, "basic"), "基本設定", disabled),
+          button(this.id(s, "advanced"), "効き具合（CFG）", disabled),
+        ],
+        confirm: "この設定で保存",
+      };
+    if (s.mode === "reference") {
+      const remake = this.engine.config.voiceProfiles.some(
+        (v) => v.id === s.task.character.voiceProfileId,
+      );
+      // A saved reference picked here is used as it is.
+      const picked = hasReferenceVoice(s.voice.voiceId);
+      return {
+        content: `**${name}の声を${remake ? "作り直す" : "作る"}** — 候補 ${s.candidate}\n${picked ? `保存済みの声（${safe(s.voice.voiceId)}）で試聴しています。決めると、この声を使います。` : `「この声に決める」で、この候補が${name}の声になります。`}\n${safe(s.notice)}\n声の名前：${safe(s.voice.name)}${picked ? "" : `\n説明：${safe(s.voice.caption).slice(0, 700)}`}`,
+        buttons: [
+          button(this.id(s, "source"), "入力を編集", disabled),
+          button(this.id(s, "advanced"), "詳細設定", disabled),
+          button(this.id(s, "reroll"), "別の候補を聴く", disabled),
+          button(this.id(s, "refs0"), "保存済みの声から選ぶ", disabled),
+          button(this.id(s, "voices0"), "ほかのキャラの声を使う", disabled),
+        ],
+        confirm: "この声に決める",
+      };
+    }
+    return {
+      content: `**${name}の声づくり** — 候補 ${s.candidate}\n${safe(s.notice)}\n声の名前：${safe(s.voice.name)}\n説明：${safe(s.voice.caption).slice(0, 700)}`,
+      buttons: [
+        button(this.id(s, "basic"), "基本設定", disabled),
+        button(this.id(s, "advanced"), "詳細設定", disabled),
+        button(this.id(s, "voices0"), "既存の声", disabled),
+        button(this.id(s, "refs0"), "参照音声", disabled),
+      ],
+      confirm: "この声に決定",
+    };
+  }
   payload(s, replaceAudio = false) {
     const disabled = s.busy || s.done;
+    const heading = this.heading(s, disabled);
     const data = {
-      content: `**${safe(s.task.character.displayName)}の声づくり** — 候補 ${s.candidate}\n${safe(s.notice)}\n声の名前：${safe(s.voice.name)}\n説明：${safe(s.voice.caption).slice(0, 700)}`,
+      content: heading.content,
       allowedMentions: { parse: [] },
       components: s.done
         ? []
         : [
-            row(
-              button(this.id(s, "basic"), "基本設定", disabled),
-              button(this.id(s, "advanced"), "詳細設定", disabled),
-              button(this.id(s, "voices0"), "既存の声", disabled),
-              button(this.id(s, "refs0"), "参照音声", disabled),
-            ),
+            row(...heading.buttons),
+            ...(s.mode === "reference"
+              ? [
+                  row(
+                    button(
+                      this.id(s, "trial"),
+                      "別のセリフで試す",
+                      disabled || !s.wav,
+                    ),
+                  ),
+                ]
+              : []),
             row(
               // Saving a setting regenerates at once; this shows only when
               // that generation failed, to try it again.
@@ -104,7 +186,7 @@ export class VoiceDesign {
                 : []),
               button(
                 this.id(s, "confirm"),
-                "この声に決定",
+                heading.confirm,
                 disabled || !s.wav || s.dirty,
                 3,
               ),
@@ -112,7 +194,7 @@ export class VoiceDesign {
             ),
           ],
     };
-    if (s.voice.emotionBoost && !drama(s))
+    if (s.voice.emotionBoost && !drama(s) && !v5(s))
       data.content += "\n感情ブースト：オン";
     if (s.constraints?.fixedSteps != null)
       data.content += "\nSmall-MF：4ステップ固定・CFGは使用しません。";
@@ -172,6 +254,14 @@ export class VoiceDesign {
       guildId: config.guildId,
       channelId: config.channelId,
       voice,
+      // v5's form: the settings form only for a voice with a reference.
+      mode: task.provider?.irodoriV5
+        ? task.designMode === "settings" && hasReferenceVoice(voice.voiceId)
+          ? "settings"
+          : "reference"
+        : null,
+      // The words of the voice's reference, kept by the settings form.
+      savedSample: sample,
       sample: sample ?? DEFAULT_SAMPLE,
       // A voice without a saved line starts from the model's, chosen once the
       // model is known, until the line is edited.
@@ -186,6 +276,11 @@ export class VoiceDesign {
       wav: null,
       upload: null,
     };
+    if (s.mode === "reference") {
+      s.sample = voiceConfirmation("irodori-v5");
+      s.voice.sampleStyle = V5_SAMPLE_STYLE;
+      s.defaultSample = false;
+    }
     this.sessions.set(task.job.id, s);
     // Attach a rejection handler immediately, even while the first post is pending.
     const result = new Promise((resolve, reject) => {
@@ -211,7 +306,9 @@ export class VoiceDesign {
       s.wav = s.upload = null;
       s.notice =
         job?.status === "completed"
-          ? "この声を登録しました。"
+          ? s.mode === "settings"
+            ? "この設定を保存しました。"
+            : "この声を登録しました。"
           : "声づくりを終了しました。必要ならVTTから再度登録してください。";
       try {
         await this.publish(s);
@@ -237,7 +334,9 @@ export class VoiceDesign {
             task.provider,
             task.controller.signal,
           )
-        ).map((v) => ({ label: v.id, value: v.id }));
+        )
+          .filter((v) => !s.mode || (hasReferenceVoice(v.id) && !v.no_ref))
+          .map((v) => ({ label: v.id, value: v.id }));
       } catch {
         s.referenceChoices = [];
         this.report("参照音声一覧を取得できませんでした");
@@ -257,7 +356,8 @@ export class VoiceDesign {
     s.dirty = true;
     s.published = false;
     s.version++;
-    s.wav = s.upload = null;
+    if (!s.trialText) s.wav = null;
+    s.upload = null;
     s.notice = "音声ができるまでお待ちください。";
     s.audioStatus = "⏳ 生成待ち…";
     s.audioStarted = Date.now();
@@ -268,15 +368,30 @@ export class VoiceDesign {
     try {
       await this.refreshConstraints(s);
       if (s.defaultSample)
-        s.sample = drama(s) ? DRAMA_VOICE_CONFIRMATION : DEFAULT_SAMPLE;
+        s.sample =
+          s.constraints?.family === "irodori-v5" || drama(s)
+            ? voiceConfirmation(s.constraints.family)
+            : DEFAULT_SAMPLE;
 
       await this.publish(s, true);
       this.validate(s);
+      const previewVoice = structuredClone(s.voice);
+      const designing =
+        s.mode === "reference" &&
+        !hasReferenceVoice(previewVoice.voiceId) &&
+        !s.trialText;
+      if (designing && previewVoice.sampleStyle)
+        previewVoice.style = previewVoice.sampleStyle;
       const wav = await this.engine.preview(
-        s.sample,
-        structuredClone(s.voice),
+        s.trialText || this.previewLine(s),
+        previewVoice,
         {
           registrationId: s.task.job.id,
+          fixedSeed: Boolean(s.mode),
+          candidateWav:
+            s.trialText && !hasReferenceVoice(s.voice.voiceId)
+              ? s.wav
+              : undefined,
           provider: s.task.provider,
           signal: s.task.controller.signal,
           onStart: () => {
@@ -299,18 +414,21 @@ export class VoiceDesign {
         format = "ogg";
       }
       this.validate(s);
-      s.wav = wav;
+      if (!s.trialText) s.wav = wav;
       s.upload = upload;
       s.format = format;
-      s.candidate++;
+      if (!s.trialText) s.candidate++;
       s.audioStatus = null;
-      s.notice = "試聴できます。";
+      s.notice = s.trialText
+        ? "別のセリフの確認用音声です。確定すると元の候補を登録します。"
+        : "試聴できます。";
       s.busy = false;
       s.dirty = false;
       await this.publish(s, true);
       s.published = true;
     } catch (error) {
-      s.wav = s.upload = null;
+      if (!s.trialText) s.wav = null;
+      s.upload = null;
       s.dirty = true;
       s.busy = false;
       s.audioStatus = "⚠️ 生成・配信に失敗しました。再試行できます。";
@@ -325,6 +443,15 @@ export class VoiceDesign {
       status: "designing",
     });
     this.engine.notify("characters.changed");
+  }
+  // The settings form is heard with the words of the voice's reference, less
+  // a delivery for the whole line, which would hide the voice's usual one.
+  previewLine(s) {
+    if (s.mode !== "settings") return s.sample;
+    return (
+      withoutLineStyle(s.sample) ||
+      withoutLineStyle(voiceConfirmation("irodori-v5"))
+    );
   }
   async refreshConstraints(s) {
     s.constraints = await currentVoiceConstraints(
@@ -346,14 +473,23 @@ export class VoiceDesign {
       ? fields.filter(([key]) => this.advancedKeys.includes(key))
       : fields.filter(([key]) => key !== "emotionBoost");
   }
+  fields(s, kind) {
+    const forms = s.mode
+      ? v5Forms[s.mode]
+      : { basic: this.basicFields(s), advanced: this.advancedFields(s) };
+    check(Object.hasOwn(forms, kind), "未対応の操作です");
+    return forms[kind];
+  }
   modal(s, kind) {
     return {
       custom_id: this.id(s, `${kind}Save`),
-      title: kind === "basic" ? "声の基本設定" : "声の詳細設定",
-      components: (kind === "basic"
-        ? this.basicFields(s)
-        : this.advancedFields(s)
-      ).map(([key, label, max_length]) =>
+      title: {
+        basic: s.mode ? "基本設定" : "声の基本設定",
+        advanced: s.mode === "settings" ? "効き具合（CFG）" : "詳細設定",
+        source: "入力を編集",
+        trial: "別のセリフで試す",
+      }[kind],
+      components: this.fields(s, kind).map(([key, label, max_length]) =>
         key === "emotionBoost"
           ? {
               type: 18,
@@ -373,10 +509,29 @@ export class VoiceDesign {
               type: 4,
               custom_id: key,
               label,
-              style: key === "caption" ? 2 : 1,
-              required: !key.startsWith("cfg") && key !== "caption",
+              style:
+                ["caption", "style", "sampleStyle", "trialText"].includes(
+                  key,
+                ) ||
+                (s.mode && key === "sample")
+                  ? 2
+                  : 1,
+              // A voice made from its description needs one.
+              required:
+                !key.startsWith("cfg") &&
+                key !== "style" &&
+                key !== "sampleStyle" &&
+                !(s.mode && key === "sample") &&
+                (key !== "caption" || s.mode === "reference"),
               max_length,
-              value: String(key === "sample" ? s.sample : (s.voice[key] ?? "")),
+              value: String(
+                key === "trialText"
+                  ? (s.trialText ?? "")
+                  : key === "sample"
+                    ? s.sample
+                    : (s.voice[key] ??
+                      (key === "v5Steps" ? (s.task.provider.steps ?? 40) : "")),
+              ),
             }),
       ),
     };
@@ -384,9 +539,7 @@ export class VoiceDesign {
   edit(s, interaction, kind) {
     const voice = structuredClone(s.voice);
     let sample = s.sample;
-    for (const [key] of kind === "basic"
-      ? this.basicFields(s)
-      : this.advancedFields(s)) {
+    for (const [key] of this.fields(s, kind)) {
       if (key === "emotionBoost") {
         // Off is no key at all, as a voice made without the boost has none.
         if (interaction.fields.getStringSelectValues(key)[0] === "on")
@@ -395,23 +548,31 @@ export class VoiceDesign {
         continue;
       }
       const value = interaction.fields.getTextInputValue(key).trim();
-      if (key === "sample") sample = value;
-      else if (key.startsWith("cfg") && !value) delete voice[key];
+      if (key === "sample")
+        sample = value || (s.mode ? voiceConfirmation("irodori-v5") : "");
+      else if ((key.startsWith("cfg") || key === "style") && !value)
+        delete voice[key];
       else if (
-        [
-          "speed",
-          "steps",
-          "cfgScaleText",
-          "cfgScaleCaption",
-          "cfgScaleSpeaker",
-        ].includes(key)
+        ["speed", "steps", "v5Steps"].includes(key) ||
+        key.startsWith("cfg")
       ) {
         check(value !== "", "数値を入力してください");
         voice[key] = Number(value);
+        if (key === "speed" && s.mode)
+          check(
+            voice.speed >= V5_SPEED.min && voice.speed <= V5_SPEED.max,
+            `話す速度は${V5_SPEED.min}〜${V5_SPEED.max}で指定してください（速すぎるとセリフの最後が切れます）`,
+          );
       } else voice[key] = value;
     }
+    // What the voice is made from is heard again from the description, even
+    // after a saved reference was picked.
+    if (s.mode === "reference") {
+      check(voice.caption, "声の説明を入力してください");
+      voice.voiceId = "none";
+    }
     voiceSchema(voice);
-    check(sampleText(sample), "試聴セリフが不正です");
+    check(sampleText(sample, Boolean(s.mode)), "試聴セリフが不正です");
     if (hash(voice) === hash(s.voice) && sample === s.sample) return;
     if (sample !== s.sample) s.defaultSample = false;
     s.voice = voice;
@@ -419,6 +580,7 @@ export class VoiceDesign {
     this.dirty(s);
   }
   dirty(s) {
+    s.trialText = null;
     s.version++;
     s.audioStatus = null;
     s.dirty = true;
@@ -426,14 +588,21 @@ export class VoiceDesign {
     s.wav = s.upload = null;
     s.notice = "設定変更済み・未生成";
   }
+  voiceChoices(s) {
+    const profiles = this.engine.config.voiceProfiles;
+    if (!s.mode) return profiles.map((v) => ({ label: v.name, value: v.id }));
+    return this.engine.config.characters
+      .filter((c) => c.id !== s.task.character.id)
+      .flatMap((c) => {
+        const voice = profiles.find((v) => v.id === c.voiceProfileId);
+        return voice && hasReferenceVoice(voice.voiceId)
+          ? [{ label: c.displayName, value: voice.id }]
+          : [];
+      });
+  }
   selectionModal(s, kind, page) {
     const list =
-      kind === "voices"
-        ? this.engine.config.voiceProfiles.map((v) => ({
-            label: v.name,
-            value: v.id,
-          }))
-        : (s.referenceChoices ?? []);
+      kind === "voices" ? this.voiceChoices(s) : (s.referenceChoices ?? []);
     const size = 23;
     check(
       Number.isInteger(page) &&
@@ -496,6 +665,11 @@ export class VoiceDesign {
           "generate",
           "confirm",
           "cancel",
+          "source",
+          "sourceSave",
+          "reroll",
+          "trial",
+          "trialSave",
           "basicSave",
           "advancedSave",
         ].includes(action)
@@ -515,11 +689,14 @@ export class VoiceDesign {
         "処理中です。完了をお待ちください",
         409,
       );
-      if (action === "basic" || action === "advanced") {
+      if (["basic", "advanced", "source", "trial"].includes(action)) {
         await this.refreshConstraints(s);
         await i.showModal(this.modal(s, action));
         return;
       }
+      // v5's settings form keeps the voice's reference.
+      if (/^(voices|refs)(\d+|Select)$/.test(action))
+        check(s.mode !== "settings", "未対応の操作です");
       if (/^(voices|refs)\d+$/.test(action)) {
         const [, kind, page] = /^(voices|refs)(\d+)$/.exec(action);
         await i.showModal(this.selectionModal(s, kind, Number(page)));
@@ -543,7 +720,9 @@ export class VoiceDesign {
           s.task.voice = structuredClone(s.voice);
           // The voice keeps the line it was heard with: a voice made from a
           // description registers this recording, whose words these are.
-          s.task.voice.sample = s.sample;
+          // The settings form leaves the reference, and so its words.
+          if (s.mode !== "settings") s.task.voice.sample = s.sample;
+          else if (s.savedSample != null) s.task.voice.sample = s.savedSample;
           if (s.constraints?.fixedSteps != null) {
             s.task.voice.steps = 4;
             for (const key of [
@@ -558,6 +737,21 @@ export class VoiceDesign {
           this.validate(s);
           s.done = true;
           s.resolve(s.wav);
+        } else if (action === "reroll") {
+          check(
+            s.mode === "reference" && s.voice.caption.trim(),
+            "声の説明を入力してください",
+          );
+          s.voice.seed = newVoiceSeed();
+          s.voice.voiceId = "none";
+          this.dirty(s);
+          await this.generate(s);
+        } else if (action === "trialSave") {
+          check(s.mode === "reference" && s.wav, "候補を生成してください");
+          const text = i.fields.getTextInputValue("trialText").trim();
+          check(sampleText(text, true), "試聴は500文字以内です");
+          s.trialText = text;
+          await this.generate(s);
         } else if (action === "generate") {
           check(
             s.dirty,
@@ -565,7 +759,9 @@ export class VoiceDesign {
             409,
           );
           await this.generate(s);
-        } else if (["basicSave", "advancedSave"].includes(action)) {
+        } else if (
+          ["basicSave", "advancedSave", "sourceSave"].includes(action)
+        ) {
           const previous = s.constraints;
           await this.refreshConstraints(s);
           check(
@@ -574,7 +770,7 @@ export class VoiceDesign {
             "TTSモデルが変更されました。設定フォームを開き直してください",
             409,
           );
-          this.edit(s, i, action === "basicSave" ? "basic" : "advanced");
+          this.edit(s, i, action.slice(0, -4));
           // A changed setting is heard at once; an unchanged one leaves the
           // published candidate as it is.
           if (s.dirty) await this.generate(s);
@@ -608,6 +804,12 @@ export class VoiceDesign {
             );
             check(voice, "声が見つかりません");
             s.voice = { ...structuredClone(voice), id: s.task.voice.id };
+            // v5 keeps the words of the reference picked with it.
+            if (s.mode) {
+              delete s.voice.sample;
+              s.sample = voice.sample ?? voiceConfirmation("irodori-v5");
+              s.defaultSample = false;
+            }
           } else {
             const voices = await this.engine.references.list(
               s.task.provider,

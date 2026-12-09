@@ -32,6 +32,13 @@ export function voiceConstraints(model) {
 }
 
 export async function currentVoiceConstraints(provider, fetchImpl = fetch) {
+  if (provider.irodoriV5)
+    return {
+      status: "ready",
+      fixedSteps: null,
+      cfg: true,
+      family: "irodori-v5",
+    };
   if (provider.type !== "speech") return voiceConstraints();
   return voiceConstraints(await speechModel(provider, fetchImpl));
 }

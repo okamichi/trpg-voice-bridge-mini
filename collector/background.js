@@ -122,6 +122,7 @@ async function connect(settings, tabId) {
     args: [
       {
         adapter: settings.adapter,
+        irodoriV5: state.irodoriV5 === true,
         variant: settings.variant,
         contextId: settings.contextId,
         channel: settings.channel,

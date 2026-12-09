@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { speechTarget } from "../src/runtime/speech.mjs";
+import { applySpeechPatches, speechPatchRecord } from "./speech-patches.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const scratch = join(root, ".packaging");
@@ -55,6 +56,10 @@ for (const [name, pin] of Object.entries(pins)) {
     "--strip-components=1",
   ]);
 }
+// Mini's own changes to the pinned source, as packaging/speech-patches.mjs
+// gives them; build.json records which.
+applySpeechPatches(source);
+const patches = speechPatchRecord();
 const windows = process.platform === "win32";
 const target = speechTarget();
 if (!target) throw Error("Unsupported target");
@@ -132,7 +137,7 @@ for (const variant of variants) {
   // MSBuild's legacy 260-character limit in its nested compiler-probe files.
   const buildKey = createHash("sha256")
     .update(
-      `${pins.speech.commit}:${pins.ggml.commit}:${windows ? "clangcl-pathmap-v3" : "apple-clang"}:${variant.backend}`,
+      `${pins.speech.commit}:${pins.ggml.commit}:${windows ? "clangcl-pathmap-v3" : "apple-clang"}:${variant.backend}${patches.map((patch) => `:${patch.sha256}`).join("")}`,
     )
     .digest("hex")
     .slice(0, 12);
@@ -249,6 +254,7 @@ writeFileSync(
   JSON.stringify(
     {
       ...pins,
+      patches,
       target,
       backends: variants.map((variant) => variant.backend),
     },
