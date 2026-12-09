@@ -191,7 +191,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       if (sender.url !== chrome.runtime.getURL("popup.html"))
         throw new Error("ポップアップから操作してください");
       if (
-        !["auto", "fvtt", "udonarium", "fly", "ccfolia"].includes(
+        !["auto", "fvtt", "udonarium", "fly", "axe", "ccfolia"].includes(
           m.mode ?? "auto",
         )
       )
@@ -242,21 +242,27 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
             };
           if (mode === "fvtt")
             return { error: "FVTTのワールドを開いてください" };
+          const axe =
+            mode === "axe" ||
+            (mode === "auto" && /^Udonarium Axe\b/i.test(document.title));
           if (
+            axe ||
             mode === "fly" ||
             (mode === "auto" && /^Udonarium with Fly\b/i.test(document.title))
           ) {
             try {
-              const { tab, list } = await globalThis.__trpgFly.capture();
+              const { tab, list } = await globalThis.__trpgFly.capture("", axe);
               return {
                 adapter: "udonarium",
-                variant: "fly",
+                variant: axe ? "axe" : "fly",
                 contextId: "",
                 channel: tab.identifier,
-                channels: list.chatTabs.map((t) => ({
-                  id: t.identifier,
-                  name: t.name,
-                })),
+                channels: list.chatTabs
+                  .filter((t) => !axe || globalThis.__trpgFly.publicAxeTab(t))
+                  .map((t) => ({
+                    id: t.identifier,
+                    name: t.name,
+                  })),
                 site: location.origin + location.pathname,
               };
             } catch (e) {
