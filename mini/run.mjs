@@ -10,6 +10,7 @@ import { modelFamily } from "../src/voice-constraints.mjs";
 import { createMini } from "./app.mjs";
 import { inviteUrl } from "./discord.mjs";
 import { V5_Q8_MODEL, MINI_STEPS } from "./model.mjs";
+import { ASSIST_TIMEOUT_MS } from "../src/llm-assist.mjs";
 
 const TOKEN_ENV = "TRPG_VOICE_BRIDGE_DISCORD_TOKEN";
 // SpeechRuntime's default wait suits Irodori's 0.9 GB. A model of tens of
@@ -54,6 +55,56 @@ async function askToken(first) {
   }
 }
 
+// --assist-llm-endpoint: a llama.cpp server for v5 acting tags. Returns
+// undefined when it is not given.
+export function assistOption(endpoint, timeout, v5) {
+  if (endpoint === undefined) {
+    if (timeout !== undefined)
+      throw exposed(
+        "--assist-llm-timeout は --assist-llm-endpoint と一緒に指定してください",
+      );
+    return undefined;
+  }
+  if (!v5)
+    throw exposed(
+      "--assist-llm-endpoint は Irodori-TTS v5（--irodori-v5 または --irodori-v5-gguf）で使えます",
+    );
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    url = null;
+  }
+  if (!url || !["http:", "https:"].includes(url.protocol))
+    throw exposed(
+      "--assist-llm-endpoint は http://127.0.0.1:1234/v1 のようなURLで指定してください",
+    );
+  const timeoutMs = timeout === undefined ? ASSIST_TIMEOUT_MS : Number(timeout);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 60000)
+    throw exposed(
+      "--assist-llm-timeout は100～60000の整数（ミリ秒）で指定してください",
+    );
+  return { endpoint: endpoint.replace(/\/+$/u, ""), timeoutMs };
+}
+
+// The bot reads without the LLM if it is not up; say so at the start.
+async function announceAssist({ endpoint, timeoutMs }) {
+  console.log(
+    `LLM assist を使います（${endpoint}、待ち時間の上限 ${timeoutMs}ms）`,
+  );
+  try {
+    const response = await fetch(`${endpoint}/models`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    await response.body?.cancel().catch(() => {});
+    if (!response.ok) throw Error();
+  } catch {
+    console.warn(
+      "LLM assist のサーバーに接続できません。起動するまでは従来の変換で読みます。",
+    );
+  }
+}
+
 // layout() gives { dataDir, speechDir, speechPlace, model } for this start:
 // the package and the source tree keep them in different places.
 export async function runMini({
@@ -76,11 +127,13 @@ export async function runMini({
       "tts-backend": { type: "string" },
       "irodori-v5": { type: "boolean" },
       "irodori-v5-gguf": { type: "boolean" },
+      "assist-llm-endpoint": { type: "string" },
+      "assist-llm-timeout": { type: "string" },
     },
   });
   if (values.help) {
     console.log(
-      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data-v5・既定TTSポート8089)\n--irodori-v5-gguf (内蔵speech.cpp・Q8_0・保存先 data-v5)`,
+      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data-v5・既定TTSポート8089)\n--irodori-v5-gguf (内蔵speech.cpp・Q8_0・保存先 data-v5)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})`,
     );
     return;
   }
@@ -106,6 +159,11 @@ export async function runMini({
     throw exposed(
       "--irodori-v5 は専用の保存先 data-v5 と外部TTSを使います。--data-dir、--tts-backend は省いてください",
     );
+  const assistLlm = assistOption(
+    values["assist-llm-endpoint"],
+    values["assist-llm-timeout"],
+    v5,
+  );
   const place = external ? null : layout();
   if (nativeV5) {
     place.model = resolve(
@@ -178,6 +236,7 @@ export async function runMini({
     model: "irodori-tts",
     irodoriV5: true,
     steps,
+    ...(assistLlm ? { assistLlm } : {}),
   };
   let runtime = external
     ? null
@@ -247,6 +306,7 @@ export async function runMini({
       runtime.onFatal = signal;
     }
     if (v5) console.log(`Irodori-TTS v5 の保存先（${dataDir}）`);
+    if (assistLlm) await announceAssist(assistLlm);
     // The model is the one speech.cpp was started with. Without an answer,
     // Discord is told what suits Irodori; synthesis reports its own errors.
     let family = v5 ? "irodori-v5" : null;
@@ -295,7 +355,14 @@ export async function runMini({
         : {
             resolveProvider: (saved) =>
               runtime.provider(
-                nativeV5 ? { ...saved, irodoriV5: true, steps } : saved,
+                nativeV5
+                  ? {
+                      ...saved,
+                      irodoriV5: true,
+                      steps,
+                      ...(assistLlm ? { assistLlm } : {}),
+                    }
+                  : saved,
               ),
             fetchImpl: (...request) => runtime.fetch(...request),
           },

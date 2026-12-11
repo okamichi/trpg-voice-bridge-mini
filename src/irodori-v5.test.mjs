@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   irodoriV5Delivery,
   splitV5Utterance,
+  withV5Cues,
   withoutLineStyle,
 } from "./irodori-v5.mjs";
 
@@ -216,4 +217,50 @@ test("unlisted Japanese paraphrases retain the action, modifier and object roles
     const line = `（${literal}）続けて。`;
     assert.equal(irodoriV5Delivery(line).input, line);
   }
+});
+
+test("a cue left in the LLM's tagged line is read as the dictionary reads it", () => {
+  // Without the LLM's tags, the result is the dictionary's own.
+  for (const line of [
+    "（演技:小声）\n（緊張）裏口へ。（間、囁き）ここ。（不明）（ため息）待って。",
+    "門は閉まりました。（囁き）裏口へ。（通常）明日また。",
+    "鍵（怒りの神殿で入手）は、（驚き）この扉に使える。",
+  ])
+    assert.equal(withV5Cues(line), irodoriV5Delivery(line).input);
+  assert.equal(
+    withV5Cues("[calm]平気だよ。（ため息）もう寝る。"),
+    "[calm]平気だよ。[sigh]もう寝る。",
+  );
+  // A range from a cue ends before the LLM's next tag.
+  assert.equal(
+    withV5Cues("やっと着いた。（囁き）誰もいないね。[surprised]待って。"),
+    "やっと着いた。<whisper>誰もいないね。</whisper>[surprised]待って。",
+  );
+  assert.equal(
+    withV5Cues("<slow>[sad]ずっと（早口）待ってた</slow>のに。"),
+    "<slow>[sad]ずっと<fast>待ってた</fast></slow>のに。",
+  );
+  // （通常） also ends the LLM's open ranges there.
+  assert.equal(
+    withV5Cues("<whisper>裏口へ。（通常）明日また。</whisper>"),
+    "<whisper>裏口へ。</whisper>明日また。",
+  );
+  assert.equal(
+    withV5Cues(
+      "<slow><whisper>あ（通常）い<fast>う</fast>え</whisper>お</slow>",
+    ),
+    "<slow><whisper>あ</whisper></slow>い<fast>う</fast>えお",
+  );
+  // A group the dictionary cannot read stays, and so do the LLM's tags.
+  assert.equal(
+    withV5Cues(
+      "[nervous]鍵（怒りの神殿で入手）は<emphasis>これ</emphasis>だ。",
+    ),
+    "[nervous]鍵（怒りの神殿で入手）は<emphasis>これ</emphasis>だ。",
+  );
+  // The line's own style goes to style_caption, never into the speech.
+  assert.equal(
+    withV5Cues("（演技：疲れた様子で）[weary]やっと着いた。"),
+    "[weary]やっと着いた。",
+  );
 });

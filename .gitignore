@@ -21,4 +21,6 @@ dist/
 developments/
 /work/
 /Irodori-TTS-859M-*-v4.1-*.gguf
-/models/
+/models/*
+# LLM assist の LoRA（Irodori v5 の演技タグ付け）だけはソースに含める
+!/models/bridge-gemma4-e2b-it-lora-*.gguf
