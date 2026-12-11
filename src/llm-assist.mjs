@@ -22,14 +22,22 @@ const PAREN = /（[^（）]*）/gu;
 const SPACE = /\s+/gu;
 
 // The text the LLM sees: brackets become 「」 as in the dictionary path, so
-// that [ ] < > in its answer can only be tags. （通常） marks a carried-over
-// state between the parts of a long post and is not part of what was trained.
+// that [ ] < > in its answer can only be tags. （通常） stays: the LoRA was
+// trained to end ranges there, both the user's and the one a long post
+// carries into its later parts.
 export function assistInput(text) {
   return text
-    .replaceAll("（通常）", "")
     .replace(/[［[＜<]/gu, "「")
     .replace(/[］\]＞>]/gu, "」")
     .trim();
+}
+
+// How long the answer may be. A right answer is about as many tokens as the
+// input has characters (all 8,201 training, validation and evaluation answers
+// are within characters + 10), so a looping answer is cut early and the
+// dictionary reads the line instead.
+export function assistMaxTokens(input) {
+  return Math.min(512, [...input].length + 24);
 }
 
 // The words the LLM may put in a tag: Tier 1・2 and every word the
@@ -165,7 +173,7 @@ export async function assistV5Input(
         ],
         temperature: 0,
         top_k: 1,
-        max_tokens: Math.min(512, [...input].length * 2 + 64),
+        max_tokens: assistMaxTokens(input),
         grammar: assistGrammar(),
         chat_template_kwargs: { enable_thinking: false },
         stream: false,
@@ -181,6 +189,11 @@ export async function assistV5Input(
       return null;
     }
     const data = await response.json();
+    // An answer cut at max_tokens may still look like the start of the line.
+    if (data?.choices?.[0]?.finish_reason === "length") {
+      report("出力が長さの上限で切れた");
+      return null;
+    }
     const answer = String(data?.choices?.[0]?.message?.content ?? "").trim();
     const problem = checkTagged(answer, input);
     if (problem) {

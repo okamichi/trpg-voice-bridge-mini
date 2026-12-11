@@ -36,7 +36,8 @@ if "%SERVER%"=="" (
   exit /b 1
 )
 if not exist "%LORA%" (
-  echo LoRA が見つかりません（%LORA%）。Mini のソース一式を取得してください。
+  echo LoRA が見つかりません（%LORA%）。
+  echo https://github.com/okamichi/trpg-voice-bridge-mini/blob/main/irodori-v5.md の「配布版で使う場合」を見てください。
   exit /b 1
 )
 

@@ -36,7 +36,7 @@ EOF
   exit 1
 fi
 if [ ! -f "$LORA" ]; then
-  echo "LoRA が見つかりません（${LORA}）。Mini のソース一式を取得してください。" >&2
+  echo "LoRA が見つかりません（${LORA}）。https://github.com/okamichi/trpg-voice-bridge-mini/blob/main/irodori-v5.md の「配布版で使う場合」を見てください。" >&2
   exit 1
 fi
 

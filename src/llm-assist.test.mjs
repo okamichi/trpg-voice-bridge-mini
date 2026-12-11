@@ -7,15 +7,22 @@ import {
   assistGrammar,
   assistTagWords,
   assistInput,
+  assistMaxTokens,
   assistV5Input,
   checkTagged,
 } from "./llm-assist.mjs";
 
-test("the LLM sees brackets as quotes and no carried-over （通常）", () => {
+test("the LLM sees brackets as quotes and keeps （通常）", () => {
   assert.equal(
     assistInput("（演技：静かに）（通常）（緊張）[1d20+5]で<Hard>。"),
-    "（演技：静かに）（緊張）「1d20+5」で「Hard」。",
+    "（演技：静かに）（通常）（緊張）「1d20+5」で「Hard」。",
   );
+});
+
+test("an answer may be as long as the input plus a margin", () => {
+  assert.equal(assistMaxTokens("やっと着いた。"), 31);
+  assert.equal(assistMaxTokens("𠮟る"), 26);
+  assert.equal(assistMaxTokens("あ".repeat(600)), 512);
 });
 
 test("a tagged answer must be well formed and come from the post", () => {
@@ -126,6 +133,7 @@ test("the LLM gets the trained instruction, the grammar and greedy decoding", as
   ]);
   assert.equal(body.temperature, 0);
   assert.equal(body.top_k, 1);
+  assert.equal(body.max_tokens, assistMaxTokens(body.messages[1].content));
   assert.equal(body.grammar, assistGrammar());
   assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
 });
@@ -155,6 +163,23 @@ test("a slow, failing or unfaithful LLM leaves the line to the dictionary", asyn
   assert.equal(
     await assistV5Input(post, settings, {
       fetchImpl: async () => answer("[cheerful]おはようございます！"),
+    }),
+    null,
+  );
+  // Cut at max_tokens: the start of the line alone must not be read.
+  assert.equal(
+    await assistV5Input("（演技：明るく）おはよう！今日も元気？", settings, {
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { content: "[cheerful]おはよう！" },
+                finish_reason: "length",
+              },
+            ],
+          }),
+        ),
     }),
     null,
   );
