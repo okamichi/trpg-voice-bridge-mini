@@ -164,8 +164,6 @@ Collectorは、VTTのチャットを取り込むChrome拡張です。音声担�
 
 Windowsでは、GPU（Vulkan）を使う版で音声生成を始め、使えない場合はCPUの版に切り替えます。
 
-TRPG Voice Bridgeと同時に起動する場合は、--port と --tts-port で別のポートを指定し、Discord Botも別のものを使ってください。
-
 他のモデル（Drama-3-Japanese など）や他の量子化モデルを使いたい場合は、https://github.com/okamichi/trpg-voice-bridge-mini/blob/main/models.md を参照してください。
 
 ■ 起動時の警告について

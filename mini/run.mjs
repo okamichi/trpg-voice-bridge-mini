@@ -170,7 +170,7 @@ export async function runMini({
       process.env.TRPG_VOICE_BRIDGE_MINI_MODEL ??
         join(dirname(resolve(v5DataDir)), V5_Q8_MODEL),
     );
-    place.modelHint = "models.md の v5 用取得手順を確認してください。";
+    place.modelHint = "irodori-v5.md の取得手順を確認してください。";
   }
   const bridgePort = port(values.port, 8090, "ポート");
   const ttsPort = port(
