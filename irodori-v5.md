@@ -130,7 +130,7 @@ LLM のサーバーを、音声を作るプログラムとは別に、同じマ�
 
 ### 配布版で使う場合
 
-配布版には、LoRA と起動スクリプトが入っていません。GitHub の[リポジトリ](https://github.com/okamichi/trpg-voice-bridge-mini)から取ってきて、Mini のフォルダ（実行ファイルの隣）に置きます。LLM assist を含む版の配布版で使えます。
+配布版には、LoRA と起動スクリプトが入っていません。GitHub の[リポジトリ](https://github.com/okamichi/trpg-voice-bridge-mini)から取ってきて、Mini のフォルダ（実行ファイルの隣）に置きます。0.7.11 以降の配布版で使えます。
 
 1. llama-server を用意します。Mac は `brew install llama.cpp`、Windows は GPU に合う公式リリースを、Mini のフォルダの `llama.cpp` に展開します。
 2. リポジトリで配布版と同じ版のタグを選び、次の3つを同じ配置で Mini のフォルダに置きます。LoRA と Mini の処理は組になっているので、版をそろえてください。
