@@ -51,6 +51,59 @@ export function irodoriV5Delivery(text) {
   return { input: input.trim(), styleCaption };
 }
 
+// LLM assist: a Japanese cue left in the LLM's tagged line is read as the
+// dictionary reads it, and the LLM's own tags stay. A range from a cue ends
+// at the next cue or before the LLM's next tag; （通常） also ends the LLM's
+// open ranges there. A group the dictionary cannot read stays as text.
+export function withV5Cues(tagged) {
+  let out = "";
+  let scope = "";
+  let scopeStarted = false;
+  // The LLM's ranges opened since the last （通常）; a closing tag found with
+  // none open belongs to a range （通常） already closed.
+  const open = [];
+  const close = () => {
+    if (scopeStarted) out += `</${scope}>`;
+    scopeStarted = false;
+    scope = "";
+  };
+  for (const { raw, words } of tokens(withoutLineStyle(tagged))) {
+    if (words) {
+      for (const word of words) {
+        close();
+        if (word === "通常") {
+          while (open.length) out += `</${open.pop()}>`;
+          continue;
+        }
+        const tag = cues[word];
+        if (tag.startsWith("[")) out += tag;
+        else scope = tag;
+      }
+      continue;
+    }
+    for (const piece of raw.split(/(\[[^[\]]*\]|<\/?[a-z]+>)/u)) {
+      if (!piece) continue;
+      const range = /^<(\/?)([a-z]+)>$/u.exec(piece);
+      if (piece.startsWith("[") || range) {
+        close();
+        if (!range) out += piece;
+        else if (!range[1]) {
+          open.push(range[2]);
+          out += piece;
+        } else if (open.length) out += `</${open.pop()}>`;
+        continue;
+      }
+      if (scope && !scopeStarted) {
+        out += `<${scope}>`;
+        scopeStarted = true;
+      }
+      out += piece;
+    }
+  }
+  close();
+  return out.trim();
+}
+
 function* tokens(body) {
   // Consume a balanced group as a unit so a cue inside a literal group
   // cannot accidentally change the delivery.

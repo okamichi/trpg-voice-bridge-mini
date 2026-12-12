@@ -449,3 +449,48 @@ test("native v5 keeps the Japanese cue, style, and reference in their own speech
     { ...common, voice: voice.voiceId, cfg_scale_speaker: 2 },
   ]);
 });
+
+test("v5 with LLM assist sends the LLM's tagged line and keeps the style", async () => {
+  const v5 = {
+    ...provider,
+    irodoriV5: true,
+    assistLlm: { endpoint: "http://127.0.0.1:1234/v1", timeoutMs: 1500 },
+  };
+  const tts = [];
+  const fetchImpl = async (_url, request) => {
+    tts.push(JSON.parse(request.body));
+    return new Response(mockWav());
+  };
+  const asked = [];
+  const reply = (content) =>
+    new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+  const post = "（演技：最後だけ声が震える）平気だよ。……ほんとに。";
+  await synthesize(post, voice, v5, {
+    fetchImpl,
+    assistFetch: async (url) => {
+      asked.push(url);
+      return reply("[calm]平気だよ。[trembling voice]……ほんとに。");
+    },
+  });
+  // An answer that changes the words falls back to the dictionary.
+  await synthesize(post, voice, v5, {
+    fetchImpl,
+    assistFetch: async () => reply("[calm]平気だってば。"),
+  });
+  // Without an endpoint the LLM is never asked.
+  await synthesize(
+    post,
+    voice,
+    { ...v5, assistLlm: undefined },
+    {
+      fetchImpl,
+      assistFetch: async () => assert.fail("asked the LLM"),
+    },
+  );
+  assert.deepEqual(asked, ["http://127.0.0.1:1234/v1/chat/completions"]);
+  assert.equal(tts[0].input, "[calm]平気だよ。[trembling voice]……ほんとに。");
+  assert.equal(tts[0].irodori.style_caption, "最後だけ声が震える");
+  assert.equal(tts[1].input, "平気だよ。……ほんとに。");
+  assert.equal(tts[1].irodori.style_caption, "最後だけ声が震える");
+  assert.equal(tts[2].input, "平気だよ。……ほんとに。");
+});

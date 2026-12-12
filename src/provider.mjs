@@ -1,4 +1,5 @@
 import { irodoriV5Delivery, v5Speed } from "./irodori-v5.mjs";
+import { assistV5Input } from "./llm-assist.mjs";
 import { parseDelivery } from "../delivery.mjs";
 import { check, voiceSchema, DELIVERY_CAPTION_MODES } from "./contracts.mjs";
 import { voiceConstraints } from "./voice-constraints.mjs";
@@ -205,11 +206,12 @@ function irodoriV5Payload(
   text,
   voice,
   provider,
-  { referencePath, fixedSeed } = {},
+  { referencePath, fixedSeed, assisted } = {},
 ) {
   voiceSchema(voice);
   const delivery = irodoriV5Delivery(text);
-  const { input } = delivery;
+  // The LLM's tagged line replaces only the input; the style stays as before.
+  const input = assisted ?? delivery.input;
   const styleCaption = delivery.styleCaption || voice.style;
   const hasReference =
     Boolean(referencePath) || hasReferenceVoice(voice.voiceId);
@@ -337,6 +339,7 @@ export async function synthesize(
     model,
     referencePath,
     fixedSeed,
+    assistFetch = fetch,
   } = {},
 ) {
   if (provider.type === "mock") return mockWav();
@@ -363,6 +366,17 @@ export async function synthesize(
       model,
     });
   }
+  let assisted;
+  if (provider.irodoriV5 && provider.assistLlm?.endpoint) {
+    // A post with nothing to read fails here, before asking the LLM.
+    irodoriV5Delivery(text);
+    // The LLM is a separate server: never the bundled speech.cpp's fetch.
+    assisted =
+      (await assistV5Input(text, provider.assistLlm, {
+        fetchImpl: assistFetch,
+        signal,
+      })) ?? undefined;
+  }
   const response = await fetchImpl(`${provider.baseUrl}/v1/audio/speech`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -370,6 +384,7 @@ export async function synthesize(
       ? irodoriV5Payload(text, voice, provider, {
           referencePath,
           fixedSeed,
+          assisted,
         })
       : payload(text, voice, provider, deliveryCaptionMode),
     signal: AbortSignal.any([

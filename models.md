@@ -267,67 +267,7 @@ trpg-voice-bridge-mini.exe --data-dir .\data-drama3
 
 [Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) は、Irodori-TTSの新しい版です。文の中に英語のタグ（`[calm]` や `<whisper>…</whisper>` など）を書いて演技を指示したり、声の説明と話し方を分けて指定したりできます。
 
-Mini 0.7.8までに入っているspeechでは、v5はダウンロードも読み込みもできません。
-
-### ダウンロードする
-
-[Large版](#2-large版をダウンロードする)と同じ方法です。Miniのフォルダで、次のように入力します。
-
-**macOS**（ターミナルで、[Anime版](#作る)と同じように `cd` してから）
-
-```bash
-SPEECH_MODEL_DIR="$PWD/models" ./runtime/speech/speech pull irodori-tts-v5
-```
-
-**Windows**（Miniのフォルダでコマンドプロンプトを開いて）
-
-```bat
-set SPEECH_MODEL_DIR=%CD%\models
-runtime\speech\speech.exe pull irodori-tts-v5
-```
-
-ソースから起動している場合は、`./runtime/speech/speech` を `.packaging/speech-runtime/speech` に置き換えて実行してください。
-
-- 最後に、保存した場所が表示されます。保存先は種類ごとに違い、`irodori-tts-v5`（Q8_0）なら `models/sakasegawa--Irodori-TTS-v5-Small-GGUF/b7e32a22…/Irodori-TTS-1.3B-v5-Q8_0.gguf` です。
-- 大きさとSHA-256を確かめてから保存します。途中で止まったときは、もう一度同じように入力すると、続きからダウンロードします。
-
-選べる種類は次のとおりです。
-
-| 指定                  | 大きさ         |
-| --------------------- | -------------- |
-| `irodori-tts-v5:q4_k` | 1.11GB         |
-| `irodori-tts-v5:q5_k` | 1.25GB         |
-| `irodori-tts-v5:q6_k` | 1.39GB         |
-| `irodori-tts-v5`      | 1.66GB（Q8_0） |
-| `irodori-tts-v5:f16`  | 2.75GB         |
-
-### 起動する
-
-ソースから使う場合は、リポジトリ直下で次を実行します。内蔵のspeech.cppが `models/` から上記のQ8_0を読み込み、Bridgeが `data-v5/` の声と設定を使います。
-
-```sh
-npm start -- --irodori-v5-gguf
-```
-
-この変更を含む配布版では、macOS は `./trpg-voice-bridge-mini --irodori-v5-gguf`、Windows は `trpg-voice-bridge-mini.exe --irodori-v5-gguf` です。ほかの量子化を試すには、環境変数 `TRPG_VOICE_BRIDGE_MINI_MODEL` に取得したGGUFのパスを指定し、同じオプションで起動します。
-
-**例：このリポジトリで v5 の Q4_K を試す（macOS）**
-
-1. リポジトリ直下で、初回だけ Q4_K を取得します。起動オプションによる自動ダウンロードはありません。
-
-   ```sh
-   SPEECH_MODEL_DIR="$PWD/models" ./.packaging/speech-runtime/speech pull irodori-tts-v5:q4_k
-   ```
-
-2. 下の引用符の中を、取得完了時に表示された Q4_K のファイルパスに置き換えて起動します。次回もこの起動コマンドで同じモデルを使えます。
-
-   ```sh
-   TRPG_VOICE_BRIDGE_MINI_MODEL="取得したGGUFのパス" npm start -- --irodori-v5-gguf
-   ```
-
-Q8_0 に戻すには、`npm start -- --irodori-v5-gguf` で起動します。どちらも `data-v5/` のキャラ設定と参照音声を使います。
-
-声作りフォームで指定した「声の説明」は参照音声を作るときに使います。チャットではその音声でキャラの声を指定し、話し方と文中のタグで演技を指示します。たとえば `（笑いをこらえて）本当に？` は `[stifled laugh]本当に？` として生成します。ステップ数の既定は40です。
+ダウンロード、起動、声づくり、演技の付け方と、ローカルの LLM で演技の指示を英語タグにする LLM assist は [irodori-v5.md](irodori-v5.md) にあります。
 
 ## 注意
 
