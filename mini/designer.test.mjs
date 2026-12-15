@@ -913,7 +913,7 @@ test("with LLM assist on, the voice's description is never sent to the LLM", asy
   assert.match(s.generations.at(-1).input, /^\[angry\]/);
 });
 
-test("AI proposal is private and requires approval; caption changes keep the seed and can be undone", async (t) => {
+test("an AI design waits for approval; an AI adjustment applies at once, keeps the seed and can be undone", async (t) => {
   const requests = [];
   const before = "落ち着いた低めの声。柔らかく、少しかすれている。";
   const after = "落ち着いた中くらいの声。柔らかく、少しかすれている。";
@@ -926,6 +926,12 @@ test("AI proposal is private and requires approval; caption changes keep the see
         return { action: "update", caption: after };
       if (input.request === "怒りを試したい")
         return { action: "update", trialText: "（怒り）帰ってください。" };
+      if (input.request === "少しゆっくり")
+        return {
+          action: "update",
+          speed: 0.95,
+          explanation: "少し遅くします。",
+        };
       throw Error("timeout");
     },
   });
@@ -940,34 +946,39 @@ test("AI proposal is private and requires approval; caption changes keep the see
   await s.press("1案だけ");
   await until(() => s.screen().content.includes("（1 / 1 完了）"));
   await s.press("Aを選択");
+  // With the AI, 希望を伝える replaces 調整する.
+  assert.ok(!s.buttons().some((b) => b.label === "調整する"));
   await s.submit("希望を伝える", { request: "もう少し高くして" });
-  await until(() => s.screen().content.includes("AIの提案"));
-  assert.match(s.screen().content, /変更前の声の説明/);
-  assert.ok(s.screen().content.includes(after));
-  assert.equal(s.generations.length, 1);
-  await s.press("提案を反映");
+  // No screen to approve an adjustment: it is made and heard at once.
   await until(
     () =>
       s.generations.length === 2 &&
       s.screen().content.includes("調整1を選択中"),
   );
+  assert.ok(!s.buttons().some((b) => b.label === "提案を反映"));
+  assert.ok(s.screen().content.includes(after));
   assert.equal(s.generations[1].irodori.seed, s.generations[0].irodori.seed);
   assert.equal(s.generations[1].irodori.voice_caption, after);
   assert.equal(requests[1].current.caption, before);
   await s.press("前に戻す");
   assert.ok(s.screen().content.includes(before));
   await s.submit("希望を伝える", { request: "怒りを試したい" });
-  await until(() => s.screen().content.includes("AIの提案"));
-  await s.press("提案を反映");
   await until(() => s.file("trial.wav"));
   assert.ok(s.generations.at(-1).irodori.ref_wav);
   assert.ok(!s.generations.at(-1).irodori.voice_caption);
+  await s.submit("希望を伝える", { request: "少しゆっくり" });
+  await until(() => s.screen().content.includes("AIの提案（話す速度 0.95）"));
+  assert.match(s.screen().content, /AI：少し遅くします。/);
+  assert.equal(s.generations.at(-1).speed, 0.95);
+  assert.ok(s.generations.at(-1).irodori.ref_wav);
   await s.submit("希望を伝える", { request: "応答失敗" });
   await until(() =>
     s.screen().content.includes("AIの提案を取得できませんでした"),
   );
   assert.ok(s.screen().content.includes(before));
-  assert.equal(s.generations.length, 3);
+  assert.equal(s.generations.length, 4);
+  // Once the AI could not answer, 調整する is offered too.
+  assert.ok(s.buttons().some((b) => b.label === "調整する"));
   assert.ok(
     !s.posts.some((m) => /AIの提案|かすれている/.test(m.payload.content)),
   );

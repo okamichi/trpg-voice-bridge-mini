@@ -757,13 +757,23 @@ export class VoiceDesigner {
       .then(
         (changes) => {
           if (s.ended) return;
-          s.proposal = { mode, changes, screen };
-          s.screen = "aiProposal";
+          // An adjustment applies at once and "前に戻す" takes it back. A
+          // design is shown first: it replaces a description the user may
+          // have written, and nothing takes that back.
+          if (mode === "adjust") this.applyAdjustment(s, changes);
+          else {
+            s.proposal = { mode, changes, screen };
+            s.screen = "aiProposal";
+          }
         },
         () => {
-          if (!s.ended)
-            s.notice =
-              "AIの提案を取得できませんでした。「希望を伝える」で再試行するか、案内モードで続けてください。";
+          if (s.ended) return;
+          // From here on 調整する is offered beside 希望を伝える.
+          s.aiFailed = true;
+          s.notice =
+            mode === "adjust"
+              ? "AIの提案を取得できませんでした。「希望を伝える」で再試行するか、「調整する」から操作してください。"
+              : "AIの提案を取得できませんでした。もう一度頼むか、AIを使わずに続けてください。";
         },
       )
       .finally(() => {
@@ -778,41 +788,82 @@ export class VoiceDesigner {
     const proposal = s.proposal;
     check(proposal, "AIの提案がありません", 409);
     const { mode, changes, screen } = proposal;
+    s.screen = screen;
+    s.proposal = null;
+    if (mode !== "design") return this.applyAdjustment(s, changes);
     const d = s.draft;
-    if (changes.action === "undo")
-      check(d.history.length, "戻せる変更はありません", 409);
+    d.setCaption(changes.caption, "typed");
+    d.setTrialConditions({
+      sample: changes.sample ?? d.sample,
+      sampleStyle: changes.sampleStyle ?? d.sampleStyle,
+    });
+    d.changeSettings({
+      ...d.settings,
+      ...(changes.style ? { style: changes.style } : {}),
+      ...(changes.speed === undefined ? {} : { speed: changes.speed }),
+    });
+    s.screen = "confirm";
+  }
+
+  // What the AI proposed for the chosen voice, applied and heard at once.
+  // The screen shows the description, speed and style as they are now, the
+  // trial says what changed, and "前に戻す" takes it back.
+  applyAdjustment(s, changes) {
+    const d = s.draft;
+    const note = changes.explanation
+      ? `AI：${safe(changes.explanation, 180)}`
+      : undefined;
+    const tell = (text) => {
+      s.notice = [...(note ? [note] : []), text].join("\n");
+    };
     const reading = {
       ...(changes.style ? { style: changes.style } : {}),
       ...(changes.speed === undefined ? {} : { speed: changes.speed }),
     };
-    s.screen = screen;
-    s.proposal = null;
-    if (mode === "design") {
-      d.setCaption(changes.caption, "typed");
-      d.setTrialConditions({
-        sample: changes.sample ?? d.sample,
-        sampleStyle: changes.sampleStyle ?? d.sampleStyle,
-      });
-      d.changeSettings({ ...d.settings, ...reading });
-      s.screen = "confirm";
-      return;
+    const changed = [
+      ...(changes.caption ? ["声の説明"] : []),
+      ...(changes.style ? ["普段の話し方"] : []),
+      ...(changes.speed === undefined ? [] : [`話す速度 ${changes.speed}`]),
+    ];
+    const label = changed.length
+      ? `AIの提案（${changed.join("・")}）`
+      : "AIの提案";
+    s.screen = "selected";
+    if (changes.action === "reseed") {
+      this.regenerate(s, "reseed", { note });
+      return tell("同じ条件で、別の声を作っています…");
     }
-    if (changes.action === "reseed") this.regenerate(s, "reseed");
-    else if (changes.action === "undo") {
+    if (changes.action === "undo") {
+      if (!d.history.length) return tell("戻せる変更はありません。");
       d.undo();
-      s.notice = "前の声と読み上げ設定に戻しました。";
-    } else if (changes.action === "finish") s.screen = "settings";
-    else if (changes.caption) {
+      return tell("前の声と読み上げ設定に戻しました。");
+    }
+    if (changes.action === "finish") {
+      s.screen = "settings";
+      return tell("読み上げ設定を確かめて、登録してください。");
+    }
+    if (changes.action !== "update")
+      return tell("どこを変えたいか、もう一度伝えてください。");
+    if (changes.caption) {
       this.regenerate(s, "reshape", {
         caption: changes.caption,
         reading,
         trial: changes.trialText,
+        label,
+        note,
       });
-    } else {
-      const changed = d.changeSettings({ ...d.settings, ...reading });
-      if (changes.trialText || changed)
-        this.tryLine(s, changes.trialText ?? d.trialBase(), "AIの提案で試聴");
+      return tell(
+        `声の説明を「${safe(changes.caption, 200)}」に変えて、同じseedで作り直しています…`,
+      );
     }
+    const settingsChanged = d.changeSettings({ ...d.settings, ...reading });
+    if (changes.trialText || settingsChanged)
+      this.tryLine(s, changes.trialText ?? d.trialBase(), label, { note });
+    tell(
+      settingsChanged
+        ? `${changed.join("・")}を変えました。試聴を作っています…`
+        : "試聴を作っています…",
+    );
   }
 
   launchSteps(s) {
@@ -848,7 +899,7 @@ export class VoiceDesigner {
   // The chosen voice made again, from its description as it is now with its
   // seed, or from what it was made from with another seed. It takes its turn
   // with everyone's candidates.
-  regenerate(s, kind, { caption, reading, trial } = {}) {
+  regenerate(s, kind, { caption, reading, trial, label, note } = {}) {
     const candidate = s.draft.derive(kind, caption);
     candidate.file = `${candidate.label}-${candidate.title.slice(2)}.wav`;
     s.screen = "selected";
@@ -869,8 +920,18 @@ export class VoiceDesigner {
             if (caption) s.draft.setCaption(caption, "typed");
             if (reading) s.draft.settings = { ...s.draft.settings, ...reading };
             if (trial || (reading && Object.keys(reading).length))
-              this.tryLine(s, trial ?? s.draft.trialBase(), "AIの提案で試聴");
-            s.notice = `${candidate.title}ができました。「前に戻す」で元の声に戻せます。`;
+              this.tryLine(
+                s,
+                trial ?? s.draft.trialBase(),
+                label ?? "AIの提案",
+                {
+                  note,
+                },
+              );
+            s.notice = [
+              ...(note ? [note] : []),
+              `${candidate.title}ができました。「前に戻す」で元の声に戻せます。`,
+            ].join("\n");
           } else if (candidate.status === "failed")
             s.notice = `声を作り直せませんでした（${safe(candidate.error, 100)}）。元の声のままです。`;
         }
@@ -880,7 +941,7 @@ export class VoiceDesigner {
   }
   // A line heard with the chosen candidate as its reference and the reading
   // settings, as a line in the game: the candidate itself stays as it is.
-  tryLine(s, text, label) {
+  tryLine(s, text, label, { note } = {}) {
     const d = s.draft;
     const voice = d.trialVoice();
     const reference = d.selected.wav;
@@ -906,7 +967,10 @@ export class VoiceDesigner {
         (wav) => {
           if (s.trialRun !== run || s.ended) return;
           d.trial = { id: randomBytes(4).toString("hex"), label, text, wav };
-          s.notice = `「${label}」を試聴できます（trial.wav）。登録する声は${d.selected.title}のままです。`;
+          s.notice = [
+            ...(note ? [note] : []),
+            `「${label}」を試聴できます（trial.wav）。登録する声は${d.selected.title}のままです。`,
+          ].join("\n");
         },
         (error) => {
           if (s.trialRun !== run || s.ended) return;
@@ -1324,7 +1388,11 @@ export class VoiceDesigner {
           );
           rows = [
             row(
-              button(id("adjust"), "調整する", { disabled: busy }),
+              // With the AI, a wish replaces the buttons of 調整する, as in
+              // the plan; they come back once the AI could not answer.
+              ...(!this.ai || s.aiFailed
+                ? [button(id("adjust"), "調整する", { disabled: busy })]
+                : []),
               ...(this.ai
                 ? [button(id("aiInput"), "希望を伝える", { disabled: busy })]
                 : []),
