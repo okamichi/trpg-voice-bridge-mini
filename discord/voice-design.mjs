@@ -79,6 +79,10 @@ export class VoiceDesign {
     ttl = 600000,
     // When given, only these advanced settings are offered (Bridge Mini).
     advancedKeys,
+    // Designs open at once. others() counts designs made elsewhere that
+    // share the limit (Bridge Mini's /bridge design).
+    limit = 4,
+    others = () => 0,
   }) {
     Object.assign(this, {
       client,
@@ -87,6 +91,8 @@ export class VoiceDesign {
       report,
       ttl,
       advancedKeys,
+      limit,
+      others,
     });
     this.sessions = new Map();
     this.closed = false;
@@ -238,7 +244,11 @@ export class VoiceDesign {
       "Discord Botに接続してください",
       503,
     );
-    check(this.sessions.size < 4, "声づくりは同時に4件までです", 429);
+    check(
+      this.sessions.size + this.others() < this.limit,
+      `声づくりは同時に${this.limit}件までです`,
+      429,
+    );
     const config = this.settings();
     check(
       config.enabled && config.channelId,

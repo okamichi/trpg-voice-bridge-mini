@@ -37,6 +37,22 @@ export class ChatVoices {
     this.records = this.store.voiceCommands;
     this.tasks = new Map();
     this.closed = false;
+    // Names someone is designing a voice for in Bridge Mini's conversation,
+    // by character ID: no other registration starts for them meanwhile.
+    this.reservations = new Map();
+  }
+  reserve(characterId, holder) {
+    check(
+      !this.reservations.has(characterId),
+      "このキャラは、ほかの人が声づくりの最中です。終わってからもう一度実行してください",
+      409,
+    );
+    this.records.assertIdle(characterId);
+    this.reservations.set(characterId, holder);
+  }
+  release(characterId, holder) {
+    if (this.reservations.get(characterId) === holder)
+      this.reservations.delete(characterId);
   }
   changed() {
     this.engine.notify("characters.changed");
@@ -87,7 +103,10 @@ export class ChatVoices {
         } else if (!character) {
           job.status = "failed";
           job.reason = "発言キャラを特定できません";
-        } else if (command.kind === "register" && records.busy(character.id)) {
+        } else if (
+          command.kind === "register" &&
+          (records.busy(character.id) || this.reservations.has(character.id))
+        ) {
           job.status = "rejected";
           job.reason = "処理中のため追加の登録は受け付けませんでした";
         } else {
@@ -216,7 +235,9 @@ export class ChatVoices {
   // or not designs for chat commands are enabled. Throws when it cannot start.
   // mode, for v5, is the form the design opens with: "reference" makes the
   // voice's reference from its description, "settings" changes the rest.
-  design(character, designer, { caption = "", base, mode } = {}) {
+  // reservation is the holder that reserved the name, if one did. done
+  // settles when the registration has ended, however it ended.
+  design(character, designer, { caption = "", base, mode, reservation } = {}) {
     const { engine, store, records } = this;
     check(!this.closed, "アプリ終了中です", 503);
     check(designer, "声づくりを開始できません", 503);
@@ -234,6 +255,12 @@ export class ChatVoices {
     check(!engine.degraded, "TTSが不調です", 503);
     check(store.config.voiceProfiles.length < 500, "登録上限です", 409);
     check(engine.pendingMessages() < 30, "生成キューが満杯です", 429);
+    check(
+      !this.reservations.has(character.id) ||
+        this.reservations.get(character.id) === reservation,
+      "このキャラは、ほかの人が声づくりの最中です。終わってからもう一度実行してください",
+      409,
+    );
     records.assertIdle(character.id);
     const job = {
       id: randomUUID(),
@@ -270,7 +297,7 @@ export class ChatVoices {
     task.promise.catch((error) => {
       engine.lastError = error.message;
     });
-    return { orderId: job.id };
+    return { orderId: job.id, done: task.promise };
   }
   valid(task) {
     task.controller.signal.throwIfAborted();

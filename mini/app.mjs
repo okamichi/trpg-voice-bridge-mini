@@ -53,6 +53,8 @@ export function createMini({
   installed,
   log = (message) => console.error(message),
   pairingPollMs,
+  // The clock and limits of /bridge design, for tests.
+  designerOptions,
 }) {
   let discord, extension;
   // The greetings are kept as files and reused while their text and voice
@@ -106,7 +108,14 @@ export function createMini({
     });
   forgetRooms(app.store);
   forgetVoiceless(app.store);
-  discord = new MiniDiscord({ app, tts, family, log, pairingPollMs });
+  discord = new MiniDiscord({
+    app,
+    tts,
+    family,
+    log,
+    pairingPollMs,
+    designerOptions,
+  });
   discord.extension = extension;
   // Replaces the extension's designer, which follows Bridge's admin setting.
   app.engine.chatVoices.designer = discord.designer;

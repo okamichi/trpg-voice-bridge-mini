@@ -45,8 +45,11 @@ export async function createBot({
   onError = () => {},
   timeouts = {},
   designSettings = () => ({ enabled: false }),
-  // Bridge Mini limits the design form's advanced settings to these keys.
+  // Bridge Mini limits the design form's advanced settings to these keys,
+  // and shares the limit of designs open at once with its own.
   designAdvancedKeys,
+  designLimit,
+  designOthers,
 }) {
   const d = deps ?? (await loadDependencies());
   const limits = {
@@ -67,6 +70,8 @@ export async function createBot({
     settings: designSettings,
     report: onError,
     advancedKeys: designAdvancedKeys,
+    ...(designLimit ? { limit: designLimit } : {}),
+    ...(designOthers ? { others: designOthers } : {}),
   });
   const player = d.createAudioPlayer();
   let connection,
@@ -586,6 +591,7 @@ export async function createBot({
     client,
     designVoice: (task, valid) => design.open(task, valid),
     cancelDesigns: () => design.cancel(),
+    designCount: () => design.sessions.size,
     textChannels: async () => {
       const result = [];
       for (const guild of client.guilds.cache.values()) {
