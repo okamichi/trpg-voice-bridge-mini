@@ -10,9 +10,13 @@ import { mockWav } from "../src/provider.mjs";
 import {
   IRODORI_V5_VOICE_CONFIRMATION,
   V5_SAMPLE_STYLE,
+  VOICE_DESIGN_TIP,
 } from "../src/voice-defaults.mjs";
 import { createMini } from "./app.mjs";
 import { COMMAND, V5_COMMAND } from "./discord.mjs";
+
+// A form's rows of fields; a line of text, such as the tip, has none.
+const fieldRows = (modal) => modal.components.filter((c) => c.type === 1);
 
 const GUILD = "11111111111111111",
   VOICE = "11111111111111111",
@@ -267,7 +271,7 @@ async function setup(
       `「${label}」でフォームが開きません：${JSON.stringify(opened.followUps.concat(opened.replies))}`,
     );
     const shown = Object.fromEntries(
-      opened.modal.components.map((r) => [
+      fieldRows(opened.modal).map((r) => [
         r.components[0].custom_id,
         r.components[0].value ?? "",
       ]),
@@ -548,6 +552,24 @@ test("guided mode without an LLM: typed description, two candidates, trials, set
   assert.equal(second.llm.length, 0);
 });
 
+test("the forms of what a voice is made from open with the tip, under Discord's notice", async (t) => {
+  const s = await setup(t);
+  await s.mini.login("token-1");
+  await s.command("join");
+  await s.design(NAME);
+  const first = async (label) => (await s.press(label)).modal.components[0];
+  const tip = { type: 10, content: VOICE_DESIGN_TIP };
+  assert.deepEqual(await first("声の説明を入力"), tip);
+  await s.submit("声の説明を入力", { caption: "高めの若い女性の声。" });
+  assert.deepEqual(await first("試聴条件を編集"), tip);
+  assert.equal((await first("詳細設定")).type, 1, "the seed's form has none");
+  await s.press("1案だけ");
+  await until(() => s.screen().content.includes("（1 / 1 完了）"));
+  await s.press("Aを選択");
+  await s.press("調整する");
+  assert.deepEqual(await first("声の高さ・響きを変える"), tip);
+});
+
 test("a model that takes neither the step count nor the CFG, as PDD does, leaves them out of /bridge design and help", async (t) => {
   const s = await setup(t, { tuning: { steps: false, cfg: false } });
   await s.mini.login("token-1");
@@ -555,7 +577,7 @@ test("a model that takes neither the step count nor the CFG, as PDD does, leaves
   await s.design(NAME);
   await s.submit("声の説明を入力", { caption: "低く落ち着いた声。" });
   const keys = (opened) =>
-    opened.modal.components.map((r) => r.components[0].custom_id);
+    fieldRows(opened.modal).map((r) => r.components[0].custom_id);
   assert.deepEqual(keys(await s.press("詳細設定")), ["seed"]);
   await s.submit("詳細設定", { seed: "7" });
   assert.match(s.screen().content, /詳細設定：候補Aのseed 7\n/);
@@ -857,7 +879,7 @@ test("a voice made again starts from its settings; bad values and a failed regis
     assert.ok(shown.includes(text), text);
   // A CFG of 0 is shown as 0, and sent back unchanged it stays 0.
   const opened = await s.press("詳細設定");
-  const shownTag = opened.modal.components
+  const shownTag = fieldRows(opened.modal)
     .map((r) => r.components[0])
     .find((c) => c.custom_id === "cfgScaleTag");
   assert.equal(shownTag.value, "0");

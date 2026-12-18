@@ -29,6 +29,12 @@ export const IRODORI_V5_VOICE_CONFIRMATION =
 
 export const V5_SAMPLE_STYLE = "自然な会話調。呼びかけと質問に抑揚をつける。";
 
+// The first line of a v5 form that makes a voice from its description, shown
+// just under Discord's own notice. A description that left the sex out gave
+// a voice of another; naming it in the delivery as well made it hold.
+export const VOICE_DESIGN_TIP =
+  "TIPS: 声の説明や試聴の話し方に、具体的な年齢・性別・声の高さも入れるとよいでしょう";
+
 export function voiceConfirmation(family) {
   if (family === "irodori-v5") return IRODORI_V5_VOICE_CONFIRMATION;
   return family === "drama3" ? DRAMA_VOICE_CONFIRMATION : VOICE_CONFIRMATION;

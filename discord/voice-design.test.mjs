@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Store, initialConfig } from "../src/store.mjs";
 import { Engine } from "../src/engine.mjs";
 import { mockWav } from "../src/provider.mjs";
+import { VOICE_DESIGN_TIP } from "../src/voice-defaults.mjs";
 import { VoiceDesign } from "./voice-design.mjs";
 import { until } from "./test-helpers.mjs";
 
@@ -772,10 +773,11 @@ const v5Setup = (t, options = {}) =>
 // The labels of the design message's buttons, row by row.
 const rows = (f) =>
   f.edits.at(-1).components.map((row) => row.components.map((c) => c.label));
+// The fields of a form, in order; a line of text, such as the tip, has none.
 const modalKeys = async (f, s, action) =>
-  (await f.act(s, action))[0].components.map(
-    (row) => row.components[0].custom_id,
-  );
+  (await f.act(s, action))[0].components
+    .filter((c) => c.type === 1)
+    .map((row) => row.components[0].custom_id);
 const savedVoice = (f) =>
   f.store.config.voiceProfiles.find(
     (v) => v.id === f.store.config.characters[0].voiceProfileId,
@@ -802,11 +804,19 @@ test("v5 registers the original candidate after trying another line", async (t) 
   assert.equal(first.voice, "none");
   assert.equal(first.irodori.voice_caption, "イケオジボイス。");
   assert.match(first.irodori.style_caption, /抑揚/);
+  // What the voice is made from comes under the tip, which no other form has.
+  const [tip] = (await f.act(s, "source"))[0].components;
+  assert.deepEqual(tip, { type: 10, content: VOICE_DESIGN_TIP });
   assert.deepEqual(await modalKeys(f, s, "source"), [
     "caption",
     "sampleStyle",
     "sample",
   ]);
+  for (const action of ["advanced", "trial"])
+    assert.ok(
+      (await f.act(s, action))[0].components.every((c) => c.type !== 10),
+      action,
+    );
   assert.deepEqual(await modalKeys(f, s, "advanced"), [
     "seed",
     "cfgScaleVoice",

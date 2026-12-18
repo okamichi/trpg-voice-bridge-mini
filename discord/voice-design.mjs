@@ -4,6 +4,7 @@ import { AUDIO_LIMIT, hasReferenceVoice } from "../src/provider.mjs";
 import {
   newVoiceSeed,
   V5_SAMPLE_STYLE,
+  VOICE_DESIGN_TIP,
   voiceConfirmation,
 } from "../src/voice-defaults.mjs";
 import { V5_SPEED, withoutLineStyle } from "../src/irodori-v5.mjs";
@@ -522,51 +523,57 @@ export class VoiceDesign {
         source: "入力を編集",
         trial: "別のセリフで試す",
       }[kind],
-      components: this.fields(s, kind).map(([key, label, max_length]) =>
-        key === "emotionBoost"
-          ? {
-              type: 18,
-              label,
-              description:
-                "オンにすると演技や感情の指示が効きやすくなります。登録した声から少し離れることがあります。",
-              component: {
-                type: 3,
+      components: [
+        // What a voice is made from: the tip goes first, under Discord's notice.
+        ...(kind === "source" ? [{ type: 10, content: VOICE_DESIGN_TIP }] : []),
+        ...this.fields(s, kind).map(([key, label, max_length]) =>
+          key === "emotionBoost"
+            ? {
+                type: 18,
+                label,
+                description:
+                  "オンにすると演技や感情の指示が効きやすくなります。登録した声から少し離れることがあります。",
+                component: {
+                  type: 3,
+                  custom_id: key,
+                  options: [
+                    { label: "オフ", value: "off", default: !s.voice[key] },
+                    { label: "オン", value: "on", default: !!s.voice[key] },
+                  ],
+                },
+              }
+            : row({
+                type: 4,
                 custom_id: key,
-                options: [
-                  { label: "オフ", value: "off", default: !s.voice[key] },
-                  { label: "オン", value: "on", default: !!s.voice[key] },
-                ],
-              },
-            }
-          : row({
-              type: 4,
-              custom_id: key,
-              label,
-              style:
-                ["caption", "style", "sampleStyle", "trialText"].includes(
-                  key,
-                ) ||
-                (s.mode && key === "sample")
-                  ? 2
-                  : 1,
-              // A voice made from its description needs one.
-              required:
-                !key.startsWith("cfg") &&
-                key !== "style" &&
-                key !== "sampleStyle" &&
-                !(s.mode && key === "sample") &&
-                (key !== "caption" || s.mode === "reference"),
-              max_length,
-              value: String(
-                key === "trialText"
-                  ? (s.trialText ?? "")
-                  : key === "sample"
-                    ? s.sample
-                    : (s.voice[key] ??
-                      (key === "v5Steps" ? (s.task.provider.steps ?? 40) : "")),
-              ),
-            }),
-      ),
+                label,
+                style:
+                  ["caption", "style", "sampleStyle", "trialText"].includes(
+                    key,
+                  ) ||
+                  (s.mode && key === "sample")
+                    ? 2
+                    : 1,
+                // A voice made from its description needs one.
+                required:
+                  !key.startsWith("cfg") &&
+                  key !== "style" &&
+                  key !== "sampleStyle" &&
+                  !(s.mode && key === "sample") &&
+                  (key !== "caption" || s.mode === "reference"),
+                max_length,
+                value: String(
+                  key === "trialText"
+                    ? (s.trialText ?? "")
+                    : key === "sample"
+                      ? s.sample
+                      : (s.voice[key] ??
+                        (key === "v5Steps"
+                          ? (s.task.provider.steps ?? 40)
+                          : "")),
+                ),
+              }),
+        ),
+      ],
     };
   }
   edit(s, interaction, kind) {

@@ -26,10 +26,16 @@ import {
 } from "../src/voice-designer.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { requestVoiceProposal } from "../src/voice-designer-ai.mjs";
-import { IRODORI_V5_VOICE_CONFIRMATION } from "../src/voice-defaults.mjs";
+import {
+  IRODORI_V5_VOICE_CONFIRMATION,
+  VOICE_DESIGN_TIP,
+} from "../src/voice-defaults.mjs";
 
 const EPHEMERAL = 64;
 const row = (...components) => ({ type: 1, components });
+// The first line of a form for what a voice is made from, under Discord's
+// notice.
+const tip = { type: 10, content: VOICE_DESIGN_TIP };
 const button = (custom_id, label, { style = 2, disabled = false } = {}) => ({
   type: 2,
   custom_id,
@@ -357,6 +363,7 @@ export class VoiceDesigner {
       case "typed":
       case "editCaption":
         return form("captionSave", `${s.name}の声の説明`, [
+          tip,
           input("caption", "声の説明", {
             paragraph: true,
             required: true,
@@ -370,6 +377,7 @@ export class VoiceDesigner {
         if (d.captionSource === "choices") return null;
         check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
         return form("reshapeSave", "声の説明を直して作り直す", [
+          tip,
           input("caption", "声の説明（seedはそのまま）", {
             paragraph: true,
             required: true,
@@ -379,6 +387,7 @@ export class VoiceDesigner {
         ]);
       case "editTrial":
         return form("trialSave", "試聴条件を編集", [
+          tip,
           input("sampleStyle", "試聴の話し方（空欄なら普段の話し方）", {
             paragraph: true,
             max: 200,
