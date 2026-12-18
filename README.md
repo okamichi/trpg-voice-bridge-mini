@@ -258,7 +258,7 @@ npm start
 npm start -- --irodori-v5-gguf
 ```
 
-モデルの取得方法、外部サーバーを使う場合、声づくりの画面、演技の付け方と、ローカルの LLM で演技の指示を英語タグにする LLM assist は [irodori-v5.md](irodori-v5.md) にあります。
+モデルの取得方法、外部サーバーを使う場合、声づくりの画面、候補を聴き比べて声を作る `/bridge design`、演技の付け方と、ローカルの LLM で演技の指示を英語タグにする LLM assist は [irodori-v5.md](irodori-v5.md) にあります。
 
 ## 利用上の注意
 
