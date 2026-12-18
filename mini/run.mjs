@@ -93,11 +93,26 @@ export function assistOption(endpoint, timeout, v5) {
   return { endpoint: endpoint.replace(/\/+$/u, ""), timeoutMs };
 }
 
+// The LLM's proposals while a voice is designed take a llama-server on this
+// machine (src/voice-designer-ai.mjs): another server tags lines alone.
+export function designerOption(assistLlm) {
+  if (!assistLlm) return undefined;
+  try {
+    return { endpoint: designerUrl(assistLlm.endpoint).href };
+  } catch {
+    return undefined;
+  }
+}
+
 // The bot reads without the LLM if it is not up; say so at the start.
-async function announceAssist({ endpoint, timeoutMs }) {
+async function announceAssist({ endpoint, timeoutMs }, designerAi) {
   console.log(
     `LLM assist を使います（${endpoint}、待ち時間の上限 ${timeoutMs}ms）`,
   );
+  if (!designerAi)
+    console.log(
+      "声づくりのLLMの提案は使いません（同じマシンの llama-server の /v1 のときだけ使えます）",
+    );
   try {
     const response = await fetch(`${endpoint}/models`, {
       signal: AbortSignal.timeout(3000),
@@ -134,17 +149,18 @@ export async function runMini({
       steps: { type: "string" },
       "tts-backend": { type: "string" },
       model: { type: "string" },
-      "irodori-v5": { type: "boolean" },
+      // Irodori-TTS-Server, the Python server of Irodori-TTS's author, which
+      // reads v5 alone.
+      "irodori-tts-server-v5": { type: "boolean" },
       // Gone since v5 is the model Mini carries; named only to say so.
       "irodori-v5-gguf": { type: "boolean" },
       "assist-llm-endpoint": { type: "string" },
       "assist-llm-timeout": { type: "string" },
-      "ai-voice-designer": { type: "boolean" },
     },
   });
   if (values.help) {
     console.log(
-      `TRPG Voice Bridge Mini\n--help --version --port <1-65535> --tts-port <1-65535>\n--model <名前かGGUFのパス> (既定 ${MINI_MODEL.choice}。例 irodori-tts-v5-pdd4:q4_k、irodori-tts:q4_k。環境変数 ${MODEL_ENV} でも指定できる)\n--data-dir <path> (既定はモデルの種類ごとに data（v5）、data-v4（v4）、data-drama3（Drama 3）)\n--steps <1-100> (既定 v5は${V5_STEPS}、v4は${V4_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data・既定TTSポート8089)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})\n--ai-voice-designer (v5のみ。--assist-llm-endpoint のローカル llama-server が、/bridge design で声の説明と調整を提案する)`,
+      `TRPG Voice Bridge Mini\n--help --version --port <1-65535> --tts-port <1-65535>\n--model <名前かGGUFのパス> (既定 ${MINI_MODEL.choice}。例 irodori-tts-v5-pdd4:q4_k、irodori-tts:q4_k。環境変数 ${MODEL_ENV} でも指定できる)\n--data-dir <path> (既定はモデルの種類ごとに data（v5）、data-v4（v4）、data-drama3（Drama 3）)\n--steps <1-100> (既定 v5は${V5_STEPS}、v4は${V4_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-tts-server-v5 (Irodori-TTS-Server（v5）につなぐ・保存先 data・既定TTSポート8089)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。同じマシンの llama-server なら、声づくりでLLMの提案も使える。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})`,
     );
     return;
   }
@@ -160,7 +176,7 @@ export async function runMini({
     throw exposed(
       `--irodori-v5-gguf はなくなりました。v5が既定のモデルになったので、付けずに起動してください（Q8_0は --model irodori-tts-v5:q8_0）`,
     );
-  const external = Boolean(values["irodori-v5"]);
+  const external = Boolean(values["irodori-tts-server-v5"]);
   if (
     external &&
     (values["data-dir"] !== undefined ||
@@ -168,7 +184,7 @@ export async function runMini({
       values.model !== undefined)
   )
     throw exposed(
-      "--irodori-v5 は保存先 data と外部TTSを使います。--data-dir、--tts-backend、--model は省いてください",
+      "--irodori-tts-server-v5 は保存先 data と外部TTSを使います。--data-dir、--tts-backend、--model は省いてください",
     );
   const bridgePort = port(values.port, 8090, "ポート");
   const ttsPort = port(
@@ -227,16 +243,7 @@ export async function runMini({
     values["assist-llm-timeout"],
     v5,
   );
-  let designerAi;
-  if (values["ai-voice-designer"]) {
-    try {
-      designerAi = { endpoint: designerUrl(assistLlm?.endpoint).href };
-    } catch {
-      console.warn(
-        "AI声作りを使うには v5 とローカルの --assist-llm-endpoint が必要です。AI声作りなしで起動します。",
-      );
-    }
-  }
+  const designerAi = designerOption(assistLlm);
   // What a v5 model takes of the step count and the CFG: the forms and help
   // follow it. Irodori-TTS-Server's v5 takes both.
   const tuning = external ? v5Tuning() : v5Tuning({ speech: info });
@@ -341,7 +348,7 @@ export async function runMini({
         throw exposed(`内蔵TTSを開始できませんでした。${runtime.error}`);
       runtime.onFatal = signal;
     }
-    if (assistLlm) await announceAssist(assistLlm);
+    if (assistLlm) await announceAssist(assistLlm, designerAi);
     // What Discord is told and how a long line is split follow the family
     // of the model speech.cpp was started with, read from it before the
     // start. A model of no family Bridge knows is told what suits Irodori.

@@ -26,6 +26,7 @@ import {
 } from "../src/voice-designer.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { requestVoiceProposal } from "../src/voice-designer-ai.mjs";
+import { LlmBusyError } from "../src/llm-gate.mjs";
 import {
   IRODORI_V5_VOICE_CONFIRMATION,
   VOICE_DESIGN_TIP,
@@ -800,14 +801,20 @@ export class VoiceDesigner {
             s.screen = "aiProposal";
           }
         },
-        () => {
+        (error) => {
           if (s.ended) return;
           // From here on 調整する is offered beside 希望を伝える.
           s.aiFailed = true;
+          // Live lines kept the LLM busy: that, rather than a failure, is
+          // what the user is told.
+          const reason =
+            error instanceof LlmBusyError
+              ? `${error.message}。`
+              : "AIの提案を取得できませんでした。";
           s.notice =
             mode === "adjust"
-              ? "AIの提案を取得できませんでした。「希望を伝える」で再試行するか、「調整する」から操作してください。"
-              : "AIの提案を取得できませんでした。もう一度頼むか、AIを使わずに続けてください。";
+              ? `${reason}「希望を伝える」で再試行するか、「調整する」から操作してください。`
+              : `${reason}もう一度頼むか、AIを使わずに続けてください。`;
         },
       )
       .finally(() => {

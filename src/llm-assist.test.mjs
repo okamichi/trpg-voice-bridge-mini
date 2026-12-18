@@ -11,6 +11,7 @@ import {
   assistV5Input,
   checkTagged,
 } from "./llm-assist.mjs";
+import { LlmGate } from "./llm-gate.mjs";
 
 test("the LLM sees brackets as quotes and keeps （通常）", () => {
   assert.equal(
@@ -136,6 +137,28 @@ test("the LLM gets the trained instruction, the grammar and greedy decoding", as
   assert.equal(body.max_tokens, assistMaxTokens(body.messages[1].content));
   assert.equal(body.grammar, assistGrammar());
   assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
+});
+
+test("a line stops a slower request to the same server and goes first", async () => {
+  const gate = new LlmGate();
+  let attempts = 0;
+  const proposal = gate.slow((signal) => {
+    attempts++;
+    return attempts === 1
+      ? new Promise((_, fail) =>
+          signal.addEventListener("abort", () => fail(signal.reason)),
+        )
+      : "proposal";
+  });
+  await new Promise((done) => setImmediate(done));
+  const line = await assistV5Input(
+    "（演技：明るく）おはよう！",
+    { endpoint: "http://127.0.0.1:1234/v1", timeoutMs: 1500 },
+    { fetchImpl: async () => answer("[cheerful]おはよう！"), gate },
+  );
+  assert.equal(line, "[cheerful]おはよう！");
+  assert.equal(await proposal, "proposal");
+  assert.equal(attempts, 2);
 });
 
 test("a slow, failing or unfaithful LLM leaves the line to the dictionary", async () => {

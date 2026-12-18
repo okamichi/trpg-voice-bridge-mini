@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { requestVoiceProposal } from "./voice-designer-ai.mjs";
+import { LlmBusyError, LlmGate } from "./llm-gate.mjs";
 
 const endpoint = "http://127.0.0.1:1234/v1";
 const input = { endpoint, mode: "adjust", request: "少し高くして" };
@@ -82,4 +83,25 @@ test("a cue in half-width brackets becomes the full-width cue v5 reads as acting
     },
   );
   assert.equal(proposal.trialText, "（怒り）行こう。");
+});
+
+test("a proposal waits for live lines within its time, then says the LLM was busy", async () => {
+  const gate = new LlmGate();
+  let release;
+  const line = gate.urgent(() => new Promise((done) => (release = done)));
+  let asked = false;
+  await assert.rejects(
+    requestVoiceProposal(input, {
+      gate,
+      timeoutMs: 30,
+      fetchImpl: async () => {
+        asked = true;
+        return answer(JSON.stringify(fields));
+      },
+    }),
+    LlmBusyError,
+  );
+  assert.equal(asked, false);
+  release();
+  await line;
 });

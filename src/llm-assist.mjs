@@ -5,6 +5,7 @@
 import tiers from "./irodori-v5-tags.json" with { type: "json" };
 import { withV5Cues } from "./irodori-v5.mjs";
 import { cues } from "./irodori-v5-cues.mjs";
+import { llmGate } from "./llm-gate.mjs";
 
 export const ASSIST_SYSTEM =
   "日本語の発言から演技を読み取り、セリフだけを Irodori-TTS v5 の英語タグ付きで返す。";
@@ -154,14 +155,20 @@ function report(reason) {
     );
 }
 
-// Returns the tagged line for v5's input, or null to use the dictionary.
-export async function assistV5Input(
-  text,
-  { endpoint, timeoutMs = ASSIST_TIMEOUT_MS },
-  { fetchImpl = fetch, signal } = {},
-) {
+// Returns the tagged line for v5's input, or null to use the dictionary. A
+// live line goes before the slower requests to the same server (llm-gate.mjs).
+export async function assistV5Input(text, assist, options = {}) {
   const input = assistInput(text);
   if (!input) return null;
+  const gate = options.gate ?? llmGate(assist.endpoint);
+  return gate.urgent(() => tagged(input, assist, options));
+}
+
+async function tagged(
+  input,
+  { endpoint, timeoutMs = ASSIST_TIMEOUT_MS },
+  { fetchImpl = fetch, signal },
+) {
   try {
     const response = await fetchImpl(`${endpoint}/chat/completions`, {
       method: "POST",

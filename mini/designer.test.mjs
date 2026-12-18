@@ -14,6 +14,7 @@ import {
 } from "../src/voice-defaults.mjs";
 import { createMini } from "./app.mjs";
 import { COMMAND, V5_COMMAND } from "./discord.mjs";
+import { LlmBusyError } from "../src/llm-gate.mjs";
 
 // A form's rows of fields; a line of text, such as the tip, has none.
 const fieldRows = (modal) => modal.components.filter((c) => c.type === 1);
@@ -993,6 +994,7 @@ test("an AI design waits for approval; an AI adjustment applies at once, keeps t
           speed: 0.95,
           explanation: "少し遅くします。",
         };
+      if (input.request === "混んでいる") throw new LlmBusyError();
       throw Error("timeout");
     },
   });
@@ -1042,5 +1044,14 @@ test("an AI design waits for approval; an AI adjustment applies at once, keeps t
   assert.ok(s.buttons().some((b) => b.label === "調整する"));
   assert.ok(
     !s.posts.some((m) => /AIの提案|かすれている/.test(m.payload.content)),
+  );
+  // Live lines kept the LLM busy: the user is told so.
+  await s.submit("希望を伝える", { request: "混んでいる" });
+  await until(() =>
+    s
+      .screen()
+      .content.includes(
+        "LLM がチャットの読み上げに使われていて、提案を作れませんでした。「希望を伝える」で再試行するか",
+      ),
   );
 });

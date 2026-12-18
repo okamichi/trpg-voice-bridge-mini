@@ -1,4 +1,5 @@
 import { V5_SPEED } from "./irodori-v5.mjs";
+import { llmGate } from "./llm-gate.mjs";
 
 const RESPONSE_LIMIT = 64 * 1024;
 const FIELD_LIMITS = {
@@ -199,14 +200,24 @@ async function readJson(response) {
   }
 }
 
+// The 30 s count the time a proposal waits for live lines to be tagged
+// first (llm-gate.mjs): one that lines kept from its answer throws
+// LlmBusyError.
 export async function requestVoiceProposal(
   { endpoint, mode, request, current = {} },
-  { fetchImpl = fetch, signal, timeoutMs = 30000 } = {},
+  { fetchImpl = fetch, signal, timeoutMs = 30000, gate } = {},
 ) {
   if (!Object.hasOwn(ACTIONS, mode)) throw Error("未対応の声作り操作です");
   const url = designerUrl(endpoint);
   const timeout = AbortSignal.timeout(timeoutMs);
   signal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  return (gate ?? llmGate(url.href)).slow(
+    (attempt) => propose(url, { mode, request, current }, fetchImpl, attempt),
+    signal,
+  );
+}
+
+async function propose(url, { mode, request, current }, fetchImpl, signal) {
   const init = { signal, redirect: "error" };
   const adapters = await fetchImpl(new URL("/lora-adapters", url), init);
   const list = await readJson(adapters);
