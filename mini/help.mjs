@@ -33,8 +33,9 @@ export const HELP_TOPICS = [
 const footer = `\n詳しい説明：<${README_URL}>`;
 
 // Drama 3 reads a cue in square brackets where it stands, and takes neither
-// a speed nor the CFG or the boost: what it is told to differs.
-const texts = (drama, v5) => ({
+// a speed nor the CFG or the boost: what it is told to differs. tuning says
+// whether a v5 model takes the step count and the CFG, as v5Tuning() gives it.
+const texts = (drama, v5, tuning = { steps: true, cfg: true }) => ({
   start: [
     "## TRPG Voice Bridge Mini の使い方",
     "1. Discordで、ボイスチャンネルに入ります。",
@@ -99,9 +100,9 @@ const texts = (drama, v5) => ({
       : v5
         ? [
             "画面は2種類です。どちらも10分で使えなくなります。",
-            "- **声を作る・作り直す**：声の説明から声を作ります。「入力を編集」で説明・試聴の話し方・セリフを変えます。「詳細設定」でseedと声の説明CFGを指定できます。「別の候補を聴く」で声を変え、「別のセリフで試す」で同じ候補のまま読み方を確認できます。「この声に決める」で元の候補を登録します。",
+            `- **声を作る・作り直す**：声の説明から声を作ります。「入力を編集」で説明・試聴の話し方・セリフを変えます。「詳細設定」で${tuning.cfg ? "seedと声の説明CFG" : "seed"}を指定できます。「別の候補を聴く」で声を変え、「別のセリフで試す」で同じ候補のまま読み方を確認できます。「この声に決める」で元の候補を登録します。`,
             "- 「保存済みの声から選ぶ」「ほかのキャラの声を使う」で、作ってある声を使うこともできます。",
-            "- **声の設定**：声はそのままで、読み方を変えます。基本設定は名前・普段の話し方（投稿の先頭の演技指定で上書きできます）・話す速度（0.8〜1.2）・生成ステップ数。効き具合（CFG）は空欄ならサーバーの既定値。「この設定で保存」を押しても、声は替わりません。",
+            `- **声の設定**：声はそのままで、読み方を変えます。基本設定は名前・普段の話し方（投稿の先頭の演技指定で上書きできます）・話す速度（0.8〜1.2）${tuning.steps ? "・生成ステップ数" : ""}。${tuning.cfg ? "効き具合（CFG）は空欄ならサーバーの既定値。" : ""}${untuned(tuning)}「この設定で保存」を押しても、声は替わりません。`,
           ]
         : [
             "- 基本設定：声の名前・説明・話す速度・試聴のセリフ",
@@ -158,9 +159,19 @@ const texts = (drama, v5) => ({
   ],
 });
 
-// family is the model's, as voiceConstraints() gives it.
-export function helpText(topic = "start", { family } = {}) {
-  const all = texts(family === "drama3", family === "irodori-v5");
+// What a v5 model leaves out, said once, or "" when it takes both.
+function untuned({ steps, cfg }) {
+  const out = [
+    ...(steps ? [] : ["生成ステップ数"]),
+    ...(cfg ? [] : ["効き具合（CFG）"]),
+  ];
+  return out.length ? `${out.join("と")}は、このモデルでは使いません。` : "";
+}
+
+// family is the model's, as voiceConstraints() gives it, and tuning what a v5
+// model takes, as v5Tuning() gives it.
+export function helpText(topic = "start", { family, tuning } = {}) {
+  const all = texts(family === "drama3", family === "irodori-v5", tuning);
   if (family === "irodori-v5") {
     all.emotion = [
       "## 感情や演技を付ける",

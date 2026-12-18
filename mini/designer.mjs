@@ -123,6 +123,17 @@ export class VoiceDesigner {
   count() {
     return this.sessions.size;
   }
+  // What the model takes of the step count and the CFG: DeNA's PDD
+  // distillations take neither, and their fields are left out.
+  tuning() {
+    return this.discord.tuning ?? { steps: true, cfg: true };
+  }
+  // What the model leaves out, said once, or null when it takes both.
+  untuned() {
+    const { steps, cfg } = this.tuning();
+    const out = [...(steps ? [] : ["生成ステップ数"]), ...(cfg ? [] : ["CFG"])];
+    return out.length ? `${out.join("と")}：このモデルでは使いません` : null;
+  }
   holds(characterId) {
     return [...this.sessions.values()].some(
       (s) => s.characterId === characterId,
@@ -386,10 +397,14 @@ export class VoiceDesigner {
             value: d.seed ?? "",
             placeholder: "0〜9223372036854775807",
           }),
-          input("cfgScaleVoice", "声の説明CFG（空欄または0〜10）", {
-            max: 10,
-            value: d.cfgScaleVoice ?? "",
-          }),
+          ...(this.tuning().cfg
+            ? [
+                input("cfgScaleVoice", "声の説明CFG（空欄または0〜10）", {
+                  max: 10,
+                  value: d.cfgScaleVoice ?? "",
+                }),
+              ]
+            : []),
         ]);
       case "trialLine":
         check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
@@ -428,14 +443,19 @@ export class VoiceDesigner {
             max: 10,
             value: d.settings.speed,
           }),
-          input("v5Steps", "生成ステップ数（空欄または1〜100）", {
-            max: 3,
-            value: d.settings.v5Steps ?? "",
-            placeholder: `空欄なら起動設定（${this.launchSteps(s)}）`,
-          }),
+          ...(this.tuning().steps
+            ? [
+                input("v5Steps", "生成ステップ数（空欄または1〜100）", {
+                  max: 3,
+                  value: d.settings.v5Steps ?? "",
+                  placeholder: `空欄なら起動設定（${this.launchSteps(s)}）`,
+                }),
+              ]
+            : []),
         ]);
       case "advanced":
         check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
+        check(this.tuning().cfg, "このモデルでは、CFGは使いません", 409);
         return form(
           "advancedSave",
           "詳細設定（CFG）",
@@ -555,7 +575,10 @@ export class VoiceDesigner {
       case "designAdvancedSave":
         d.setDesignAdvanced({
           seed: field("seed"),
-          cfgScaleVoice: field("cfgScaleVoice"),
+          // A field the form leaves out keeps what it holds.
+          cfgScaleVoice: this.tuning().cfg
+            ? field("cfgScaleVoice")
+            : String(d.cfgScaleVoice ?? ""),
         });
         return;
       case "gen": {
@@ -686,7 +709,9 @@ export class VoiceDesigner {
             name: field("name"),
             style: field("style"),
             speed: field("speed"),
-            v5Steps: field("v5Steps"),
+            v5Steps: this.tuning().steps
+              ? field("v5Steps")
+              : String(d.settings.v5Steps ?? ""),
           })
         )
           s.notice = "基本設定を変えました。「通常の台詞で試す」で聴けます。";
@@ -1261,9 +1286,9 @@ export class VoiceDesigner {
           `普段の話し方：${style}`,
           `試聴の話し方：${d.sampleStyle ? safe(d.sampleStyle, 100) : "なし（普段の話し方）"}`,
           `試聴台詞：${safe(d.sample, 200)}`,
-          ...(d.seed || d.cfgScaleVoice !== null
+          ...(d.seed || (this.tuning().cfg && d.cfgScaleVoice !== null)
             ? [
-                `詳細設定：候補Aのseed ${d.seed ?? "自動"}／声の説明CFG ${d.cfgScaleVoice ?? "既定"}`,
+                `詳細設定：候補Aのseed ${d.seed ?? "自動"}${this.tuning().cfg ? `／声の説明CFG ${d.cfgScaleVoice ?? "既定"}` : ""}`,
               ]
             : []),
           "",
@@ -1481,15 +1506,22 @@ export class VoiceDesigner {
             `声の名前：${d.settings.name ? safe(d.settings.name, 100) : "（登録するときに自動で付けます）"}`,
             `普段の話し方：${style}`,
             `話す速度：${d.settings.speed}`,
-            `生成ステップ数：${d.settings.v5Steps ?? `起動設定（${this.launchSteps(s)}）`}`,
-            `CFG：${cfg}`,
+            ...(this.tuning().steps
+              ? [
+                  `生成ステップ数：${d.settings.v5Steps ?? `起動設定（${this.launchSteps(s)}）`}`,
+                ]
+              : []),
+            ...(this.tuning().cfg ? [`CFG：${cfg}`] : []),
+            ...(this.untuned() ? [this.untuned()] : []),
             `「この声と設定を登録」で、${c.title}の声（${c.file}）とこの設定を登録します。試した演技やセリフは登録しません。`,
             ...heard,
           );
           rows = [
             row(
               button(id("basic"), "基本設定", { disabled: busy }),
-              button(id("advanced"), "詳細設定", { disabled: busy }),
+              ...(this.tuning().cfg
+                ? [button(id("advanced"), "詳細設定", { disabled: busy })]
+                : []),
             ),
             row(
               button(id("tryNormal"), "通常の台詞で試す", { disabled: busy }),

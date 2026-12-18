@@ -47,6 +47,8 @@ export function createMini({
   speech,
   model,
   family = null,
+  // What a v5 model takes, as v5Tuning() gives it (mini/discord.mjs).
+  tuning,
   tts,
   providerOptions = {},
   createBotImpl = createBot,
@@ -112,6 +114,7 @@ export function createMini({
     app,
     tts,
     family,
+    tuning,
     log,
     pairingPollMs,
     designerOptions,

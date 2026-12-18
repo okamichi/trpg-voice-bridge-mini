@@ -456,7 +456,11 @@ function nativeV5(options) {
             speech: {
               task: "synthesis",
               voices: [{ name: "none" }, { name: voice.voiceId }],
-              options: options.map((name) => ({ name })),
+              options: options.map((name) =>
+                name === "codec_decoder"
+                  ? { name, choices: ["original", "w768-48k", "w384-48k"] }
+                  : { name },
+              ),
             },
           },
         ],
@@ -510,7 +514,7 @@ test("native v5 keeps the Japanese cue, style, and reference in their own speech
   ]);
 });
 
-test("native v5 sends PDD neither the steps nor the guidance's scales a voice has saved", async () => {
+test("native v5 sends PDD neither the steps nor the guidance's scales a voice has saved, and asks for the faster decoder", async () => {
   const native = {
     type: "speech",
     irodoriV5: true,
@@ -539,6 +543,7 @@ test("native v5 sends PDD neither the steps nor the guidance's scales a voice ha
     instructions: "内緒話",
     speed: 1,
     response_format: "wav",
+    codec_decoder: "w768-48k",
   };
   assert.deepEqual(bodies, [
     { ...common, voice: "none", seed: 1, voice_caption: voice.caption },

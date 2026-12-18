@@ -56,7 +56,10 @@ function wavFor(body) {
   );
 }
 
-async function setup(t, { dataDir: shared, clock, assistLlm, askAi } = {}) {
+async function setup(
+  t,
+  { dataDir: shared, clock, assistLlm, askAi, tuning } = {},
+) {
   const dataDir = shared ?? mkdtempSync(join(tmpdir(), "mini-designer-"));
   const fake = fakeDiscord();
   const posts = [],
@@ -93,6 +96,7 @@ async function setup(t, { dataDir: shared, clock, assistLlm, askAi } = {}) {
     localOrigin: "http://127.0.0.1:0",
     tts: () => ({ status: "ready", error: "" }),
     family: "irodori-v5",
+    ...(tuning ? { tuning } : {}),
     installed: true,
     pairingPollMs: 5,
     log: () => {},
@@ -542,6 +546,41 @@ test("guided mode without an LLM: typed description, two candidates, trials, set
   assert.match(second.generations[1].input, /^\[angry\]ふざけないで！/);
   assert.equal(second.generations[1].speed, 1.05);
   assert.equal(second.llm.length, 0);
+});
+
+test("a model that takes neither the step count nor the CFG, as PDD does, leaves them out of /bridge design and help", async (t) => {
+  const s = await setup(t, { tuning: { steps: false, cfg: false } });
+  await s.mini.login("token-1");
+  await s.command("join");
+  await s.design(NAME);
+  await s.submit("声の説明を入力", { caption: "低く落ち着いた声。" });
+  const keys = (opened) =>
+    opened.modal.components.map((r) => r.components[0].custom_id);
+  assert.deepEqual(keys(await s.press("詳細設定")), ["seed"]);
+  await s.submit("詳細設定", { seed: "7" });
+  assert.match(s.screen().content, /詳細設定：候補Aのseed 7\n/);
+  assert.doesNotMatch(s.screen().content, /声の説明CFG/);
+  await s.press("1案だけ");
+  await until(() => s.screen().content.includes("（1 / 1 完了）"));
+  await s.press("Aを選択");
+  await s.press("読み上げ設定へ");
+  assert.doesNotMatch(s.screen().content, /^(生成ステップ数|CFG)：/m);
+  assert.match(
+    s.screen().content,
+    /生成ステップ数とCFG：このモデルでは使いません/,
+  );
+  assert.ok(!s.buttons().some((b) => b.label === "詳細設定"));
+  assert.deepEqual(keys(await s.press("基本設定")), ["name", "style", "speed"]);
+  await s.submit("基本設定", { name: "低い声", speed: "1.1" });
+  assert.match(s.screen().content, /声の名前：低い声/);
+  assert.match(s.screen().content, /話す速度：1.1/);
+  const help = (await s.command("help", { topic: "voice" })).replies[0].content;
+  assert.match(help, /「詳細設定」でseedを指定できます。/);
+  assert.match(
+    help,
+    /話す速度（0.8〜1.2）。生成ステップ数と効き具合（CFG）は、このモデルでは使いません。/,
+  );
+  await s.press("取消");
 });
 
 test("choices make the description, going back keeps it, and one candidate stays one until more are asked for", async (t) => {

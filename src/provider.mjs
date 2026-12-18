@@ -202,6 +202,11 @@ function speechRequest(text, v, deliveryCaptionMode, model) {
   return { body, lead: drama ? dramaCue(caption) : "" };
 }
 
+// The decoder Mini asks of a v5 model that offers DeNA's distilled ones, as
+// the PDD distillations do: it sounds as the codec's own does (speech.cpp's
+// page for Irodori-TTS) and made Mini's lines about 1.4 times as fast.
+export const V5_CODEC_DECODER = "w768-48k";
+
 function irodoriV5Payload(
   text,
   voice,
@@ -221,6 +226,9 @@ function irodoriV5Payload(
     // whatever a voice or --steps has saved.
     const tuned = (name, value) =>
       model?.speech.options?.some((o) => o.name === name) ? value : undefined;
+    const decoders = model?.speech.options?.find(
+      (o) => o.name === "codec_decoder",
+    )?.choices;
     return JSON.stringify({
       input,
       voice: hasReference ? voice.voiceId : "none",
@@ -245,6 +253,9 @@ function irodoriV5Payload(
         ? tuned("cfg_scale_instructions", voice.cfgScaleStyle ?? undefined)
         : undefined,
       cfg_scale_tag: tuned("cfg_scale_tag", voice.cfgScaleTag ?? undefined),
+      codec_decoder: decoders?.includes(V5_CODEC_DECODER)
+        ? V5_CODEC_DECODER
+        : undefined,
     });
   }
   return JSON.stringify({

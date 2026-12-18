@@ -27,6 +27,9 @@ function setup(t, options = {}) {
   const engine = new Engine(store, {
     resolveProvider: options.resolveProvider,
     fetchImpl: async (url, init = {}) => {
+      // A speech.cpp that serves these models (/v1/models).
+      if (options.models && url.endsWith("/v1/models"))
+        return Response.json({ data: options.models });
       if (url.endsWith("/v1/audio/speech")) {
         generations.push(JSON.parse(init.body));
         const wav = await options.generate?.(generations.at(-1));
@@ -851,6 +854,61 @@ test("v5 registers the original candidate after trying another line", async (t) 
     ledger.voices[saved.voiceId].transcript,
     "（演技：明るく）（喜び）やあ！",
   );
+});
+
+// DeNA's PDD distillation of v5 as speech.cpp 0.19.0 serves it: no step
+// count and no guidance's scales, and decoders to choose from.
+const PDD_MODEL = {
+  id: "irodori-tts-v5-pdd4",
+  speech: {
+    task: "synthesis",
+    architecture: "irodori-tts",
+    voices: [{ name: "none" }],
+    options: [
+      { name: "voice" },
+      { name: "seed" },
+      { name: "speed" },
+      { name: "instructions" },
+      { name: "voice_caption" },
+      { name: "codec_decoder", choices: ["original", "w768-48k", "w384-48k"] },
+    ],
+  },
+};
+
+test("v5 leaves out the step count and the CFG a PDD model does not take", async (t) => {
+  const f = setup(t, {
+    models: [PDD_MODEL],
+    resolveProvider: (saved) => ({
+      ...saved,
+      type: "speech",
+      baseUrl: "http://tts.invalid",
+      irodoriV5: true,
+      steps: 40,
+    }),
+  });
+  const made = await f.ready(f.send().orderId);
+  assert.match(
+    f.edits.at(-1).content,
+    /このモデルでは、生成ステップ数と効き具合（CFG）は使いません。/,
+  );
+  assert.deepEqual(await modalKeys(f, made, "advanced"), ["seed"]);
+  const first = f.generations.at(-1);
+  assert.equal(first.voice_caption, "イケオジボイス。");
+  assert.equal(first.steps, undefined);
+  assert.equal(first.codec_decoder, "w768-48k");
+  await f.act(made, "confirm");
+  await until(() => !f.engine.chatVoices.tasks.size);
+  const character = f.store.config.characters[0];
+  const { orderId } = f.engine.chatVoices.design(
+    character,
+    { run: (task, valid) => f.design.open(task, valid) },
+    { base: savedVoice(f), mode: "settings" },
+  );
+  const s = await f.ready(orderId);
+  assert.deepEqual(rows(f), [["基本設定"], ["この設定で保存", "取消"]]);
+  assert.deepEqual(await modalKeys(f, s, "basic"), ["name", "style", "speed"]);
+  assert.match((await f.act(s, "advanced"))[0].content, /未対応の操作です/);
+  await f.act(s, "cancel");
 });
 
 test("v5 changes how a voice reads with its reference kept, heard with the reference's words", async (t) => {

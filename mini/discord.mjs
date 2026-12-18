@@ -177,16 +177,19 @@ export const inviteUrl = (clientId) =>
 export class MiniDiscord {
   // tts() gives { status, error } of the bundled speech.cpp. family is its
   // model's, as voiceConstraints() gives it: help, hints and the list follow it.
+  // tuning is what a v5 model takes, as v5Tuning() gives it: /bridge design
+  // and help offer the step count and the CFG only where it takes them.
   constructor({
     app,
     tts,
     family = null,
+    tuning = { steps: true, cfg: true },
     log = () => {},
     pairingPollMs = 1000,
     // The clock and limits of /bridge design, for tests.
     designerOptions = {},
   }) {
-    Object.assign(this, { app, tts, family, log });
+    Object.assign(this, { app, tts, family, tuning, log });
     this.engine = app.engine;
     this.store = app.store;
     this.started = Date.now();
@@ -840,6 +843,7 @@ export class MiniDiscord {
             plain(
               helpText(i.options.getString("topic") ?? undefined, {
                 family: this.family,
+                tuning: this.tuning,
               }),
               { flags: EPHEMERAL },
             ),

@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { exposed, platformBackends } from "../src/runtime/settings.mjs";
 import { SpeechRuntime } from "../src/runtime/speech.mjs";
 import { probePort } from "../src/runtime/startup.mjs";
-import { modelFamily } from "../src/voice-constraints.mjs";
+import { modelFamily, v5Tuning } from "../src/voice-constraints.mjs";
 import { createMini } from "./app.mjs";
 import { openDataDir } from "./data-dir.mjs";
 import { inviteUrl } from "./discord.mjs";
@@ -237,13 +237,16 @@ export async function runMini({
       );
     }
   }
+  // What a v5 model takes of the step count and the CFG: the forms and help
+  // follow it. Irodori-TTS-Server's v5 takes both.
+  const tuning = external ? v5Tuning() : v5Tuning({ speech: info });
   const defaultSteps = v5 ? V5_STEPS : V4_STEPS;
   const steps = stepsGiven ?? defaultSteps;
   const dataDir = openDataDir({ kind, option: values["data-dir"], root });
   await probePort(bridgePort, "127.0.0.1");
 
   console.log(
-    `TRPG Voice Bridge Mini ${version()}${steps === defaultSteps ? "" : `（生成ステップ数 ${steps}）`}`,
+    `TRPG Voice Bridge Mini ${version()}${steps === defaultSteps || (v5 && !tuning.steps) ? "" : `（生成ステップ数 ${steps}）`}`,
   );
   console.log(
     `音声モデル：${external ? "Irodori-TTS v5（外部TTS）" : `${info.name ?? basename(model.path)}${info.weight_type ? `（${info.weight_type}）` : ""}`}\n保存先：${dataDir}`,
@@ -345,6 +348,10 @@ export async function runMini({
     const family = v5 ? "irodori-v5" : modelFamily({ speech: info });
     if (family === "drama3" && values.steps !== undefined)
       console.log("--steps はDrama 3では使われません。");
+    if (v5 && !tuning.steps && values.steps !== undefined)
+      console.log(
+        "--steps はこのモデルでは使われません（ステップ数が決まっています）。",
+      );
 
     mini = createMini({
       dataDir,
@@ -359,6 +366,7 @@ export async function runMini({
       ],
       model: model?.path,
       family,
+      ...(v5 ? { tuning } : {}),
       ...(designerAi ? { designerOptions: { ai: designerAi } } : {}),
       localOrigin: `http://127.0.0.1:${bridgePort}`,
       tts: () =>
