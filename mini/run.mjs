@@ -1,15 +1,22 @@
-import { accessSync, constants, lstatSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { exposed, platformBackends } from "../src/runtime/settings.mjs";
 import { SpeechRuntime } from "../src/runtime/speech.mjs";
-import { checkDataDir, probePort } from "../src/runtime/startup.mjs";
-import { speechModel } from "../src/tts-api.mjs";
+import { probePort } from "../src/runtime/startup.mjs";
 import { modelFamily } from "../src/voice-constraints.mjs";
 import { createMini } from "./app.mjs";
+import { openDataDir } from "./data-dir.mjs";
 import { inviteUrl } from "./discord.mjs";
-import { V5_Q8_MODEL, MINI_STEPS } from "./model.mjs";
+import { MINI_MODEL, V4_STEPS, V5_STEPS } from "./model.mjs";
+import {
+  MODEL_ENV,
+  modelInfo,
+  modelKind,
+  resolveModel,
+  speechCommand,
+} from "./model-choice.mjs";
 import { ASSIST_TIMEOUT_MS } from "../src/llm-assist.mjs";
 import { designerUrl } from "../src/voice-designer-ai.mjs";
 
@@ -67,9 +74,7 @@ export function assistOption(endpoint, timeout, v5) {
     return undefined;
   }
   if (!v5)
-    throw exposed(
-      "--assist-llm-endpoint は Irodori-TTS v5（--irodori-v5 または --irodori-v5-gguf）で使えます",
-    );
+    throw exposed("--assist-llm-endpoint は Irodori-TTS v5 のモデルで使えます");
   let url;
   try {
     url = new URL(endpoint);
@@ -106,13 +111,15 @@ async function announceAssist({ endpoint, timeoutMs }) {
   }
 }
 
-// layout() gives { dataDir, speechDir, speechPlace, model } for this start:
-// the package and the source tree keep them in different places.
+// layout() gives { speechDir, speechPlace, model, modelHint } for this start,
+// model being the GGUF Mini carries: the package and the source tree keep
+// them in different places. root is the folder that holds the data
+// directories (mini/data-dir.mjs) and models, where `speech pull` fetches.
 export async function runMini({
   args = process.argv.slice(2),
   version,
   selfTest,
-  v5DataDir,
+  root,
   layout,
 }) {
   const { values } = parseArgs({
@@ -126,7 +133,9 @@ export async function runMini({
       "tts-port": { type: "string" },
       steps: { type: "string" },
       "tts-backend": { type: "string" },
+      model: { type: "string" },
       "irodori-v5": { type: "boolean" },
+      // Gone since v5 is the model Mini carries; named only to say so.
       "irodori-v5-gguf": { type: "boolean" },
       "assist-llm-endpoint": { type: "string" },
       "assist-llm-timeout": { type: "string" },
@@ -135,7 +144,7 @@ export async function runMini({
   });
   if (values.help) {
     console.log(
-      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data-v5・既定TTSポート8089)\n--irodori-v5-gguf (内蔵speech.cpp・Q8_0・保存先 data-v5)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})\n--ai-voice-designer (v5のみ。--assist-llm-endpoint のローカル llama-server が、/bridge design で声の説明と調整を提案する)`,
+      `TRPG Voice Bridge Mini\n--help --version --port <1-65535> --tts-port <1-65535>\n--model <名前かGGUFのパス> (既定 ${MINI_MODEL.choice}。例 irodori-tts-v5-pdd4:q4_k、irodori-tts:q4_k。環境変数 ${MODEL_ENV} でも指定できる)\n--data-dir <path> (既定はモデルの種類ごとに data（v5）、data-v4（v4）、data-drama3（Drama 3）)\n--steps <1-100> (既定 v5は${V5_STEPS}、v4は${V4_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data・既定TTSポート8089)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})\n--ai-voice-designer (v5のみ。--assist-llm-endpoint のローカル llama-server が、/bridge design で声の説明と調整を提案する)`,
     );
     return;
   }
@@ -147,20 +156,72 @@ export async function runMini({
     await selfTest();
     return;
   }
+  if (values["irodori-v5-gguf"])
+    throw exposed(
+      `--irodori-v5-gguf はなくなりました。v5が既定のモデルになったので、付けずに起動してください（Q8_0は --model irodori-tts-v5:q8_0）`,
+    );
   const external = Boolean(values["irodori-v5"]);
-  const nativeV5 = Boolean(values["irodori-v5-gguf"]);
-  const v5 = external || nativeV5;
-  if (external && nativeV5)
-    throw exposed("v5の起動方式は一つだけ選んでください");
-  if (nativeV5 && values["data-dir"] !== undefined)
-    throw exposed("--irodori-v5-gguf の保存先は data-v5 です");
   if (
     external &&
-    (values["data-dir"] !== undefined || values["tts-backend"] !== undefined)
+    (values["data-dir"] !== undefined ||
+      values["tts-backend"] !== undefined ||
+      values.model !== undefined)
   )
     throw exposed(
-      "--irodori-v5 は専用の保存先 data-v5 と外部TTSを使います。--data-dir、--tts-backend は省いてください",
+      "--irodori-v5 は保存先 data と外部TTSを使います。--data-dir、--tts-backend、--model は省いてください",
     );
+  const bridgePort = port(values.port, 8090, "ポート");
+  const ttsPort = port(
+    values["tts-port"],
+    external ? 8089 : 18088,
+    "TTSポート",
+  );
+  const stepsGiven =
+    values.steps === undefined ? undefined : Number(values.steps);
+  if (
+    stepsGiven !== undefined &&
+    !(Number.isInteger(stepsGiven) && stepsGiven >= 1 && stepsGiven <= 100)
+  )
+    throw exposed("--steps は1～100の整数で指定してください");
+  const backends = platformBackends();
+  if (
+    values["tts-backend"] !== undefined &&
+    !backends.includes(values["tts-backend"])
+  )
+    throw exposed(`--tts-backend は${backends.join("、")}から指定してください`);
+  // The kind of the model decides the directory, the steps and what v5 alone
+  // offers. speech.cpp reads it from the file's metadata before the start.
+  const place = external ? null : layout();
+  let model, info, modelBytes;
+  if (place) {
+    const program = join(
+      place.speechDir,
+      `speech${process.platform === "win32" ? ".exe" : ""}`,
+    );
+    const modelDir = join(root, "models");
+    const speech = speechCommand(program, modelDir);
+    model = await resolveModel({
+      value: values.model ?? (process.env[MODEL_ENV] || undefined),
+      label: values.model !== undefined ? "--model" : `環境変数 ${MODEL_ENV}`,
+      bundled: { path: place.model, hint: place.modelHint },
+      speech,
+      program,
+      modelDir,
+    });
+    try {
+      const stat = statSync(model.path);
+      if (!stat.isFile()) throw Error();
+      accessSync(model.path, constants.R_OK);
+      modelBytes = stat.size;
+    } catch {
+      throw exposed(
+        `音声モデルが見つかりません（${model.path}）。${model.hint}`,
+      );
+    }
+    info = await modelInfo(speech, model.path);
+  }
+  const kind = external ? "v5" : modelKind(info);
+  const v5 = kind === "v5";
   const assistLlm = assistOption(
     values["assist-llm-endpoint"],
     values["assist-llm-timeout"],
@@ -176,56 +237,16 @@ export async function runMini({
       );
     }
   }
-  const place = external ? null : layout();
-  if (nativeV5) {
-    place.model = resolve(
-      process.env.TRPG_VOICE_BRIDGE_MINI_MODEL ??
-        join(dirname(resolve(v5DataDir)), V5_Q8_MODEL),
-    );
-    place.modelHint = "irodori-v5.md の取得手順を確認してください。";
-  }
-  const bridgePort = port(values.port, 8090, "ポート");
-  const ttsPort = port(
-    values["tts-port"],
-    external ? 8089 : 18088,
-    "TTSポート",
-  );
-  const steps =
-    values.steps === undefined ? (v5 ? 40 : MINI_STEPS) : Number(values.steps);
-  if (!Number.isInteger(steps) || steps < 1 || steps > 100)
-    throw exposed("--steps は1～100の整数で指定してください");
-  const backends = platformBackends();
-  if (
-    values["tts-backend"] !== undefined &&
-    !backends.includes(values["tts-backend"])
-  )
-    throw exposed(`--tts-backend は${backends.join("、")}から指定してください`);
-  let modelBytes;
-  try {
-    if (place) {
-      const stat = statSync(place.model);
-      if (!stat.isFile()) throw Error();
-      accessSync(place.model, constants.R_OK);
-      modelBytes = stat.size;
-    }
-  } catch {
-    throw exposed(
-      `音声モデルが見つかりません（${place.model}）。${place.modelHint}`,
-    );
-  }
-  // The v5 experiment never opens the bundled model's data directory.
-  const dataDir = !v5
-    ? resolve(values["data-dir"] ?? place.dataDir)
-    : resolve(v5DataDir);
-  if (v5 && lstatSync(dataDir, { throwIfNoEntry: false })?.isSymbolicLink())
-    throw exposed(
-      `Irodori-TTS v5 の保存先には通常のディレクトリを使ってください（${dataDir}）`,
-    );
-  checkDataDir(dataDir);
+  const defaultSteps = v5 ? V5_STEPS : V4_STEPS;
+  const steps = stepsGiven ?? defaultSteps;
+  const dataDir = openDataDir({ kind, option: values["data-dir"], root });
   await probePort(bridgePort, "127.0.0.1");
 
   console.log(
-    `TRPG Voice Bridge Mini ${version()}${steps === MINI_STEPS ? "" : `（生成ステップ数 ${steps}）`}`,
+    `TRPG Voice Bridge Mini ${version()}${steps === defaultSteps ? "" : `（生成ステップ数 ${steps}）`}`,
+  );
+  console.log(
+    `音声モデル：${external ? "Irodori-TTS v5（外部TTS）" : `${info.name ?? basename(model.path)}${info.weight_type ? `（${info.weight_type}）` : ""}`}\n保存先：${dataDir}`,
   );
   const openSpeech = async (backend) => {
     const created = new SpeechRuntime({
@@ -233,7 +254,7 @@ export async function runMini({
       runtimeDir: place.speechDir,
       place: place.speechPlace,
       backends,
-      overrides: { mode: "bundled", model: place.model, ttsPort, backend },
+      overrides: { mode: "bundled", model: model.path, ttsPort, backend },
       restoreReferences: false,
       ...(modelBytes > LARGE_MODEL_BYTES
         ? { startupTimeout: LARGE_MODEL_STARTUP_MS }
@@ -317,28 +338,11 @@ export async function runMini({
         throw exposed(`内蔵TTSを開始できませんでした。${runtime.error}`);
       runtime.onFatal = signal;
     }
-    if (v5) console.log(`Irodori-TTS v5 の保存先（${dataDir}）`);
     if (assistLlm) await announceAssist(assistLlm);
-    // The model is the one speech.cpp was started with. Without an answer,
-    // Discord is told what suits Irodori; synthesis reports its own errors.
-    let family = v5 ? "irodori-v5" : null;
-    try {
-      if (runtime && !nativeV5)
-        family = modelFamily(
-          await speechModel(runtime.provider({}), runtime.fetch),
-        );
-    } catch {
-      /* Irodori's texts */
-    }
-    if (nativeV5) {
-      const model = await speechModel(runtime.provider({}), runtime.fetch);
-      if (
-        !model.speech.options?.some((option) => option.name === "voice_caption")
-      )
-        throw exposed(
-          "選択したGGUFはIrodori-TTS v5の声の説明に対応していません",
-        );
-    }
+    // What Discord is told and how a long line is split follow the family
+    // of the model speech.cpp was started with, read from it before the
+    // start. A model of no family Bridge knows is told what suits Irodori.
+    const family = v5 ? "irodori-v5" : modelFamily({ speech: info });
     if (family === "drama3" && values.steps !== undefined)
       console.log("--steps はDrama 3では使われません。");
 
@@ -353,7 +357,7 @@ export async function runMini({
           `speech${process.platform === "win32" ? ".exe" : ""}`,
         ),
       ],
-      model: place?.model,
+      model: model?.path,
       family,
       ...(designerAi ? { designerOptions: { ai: designerAi } } : {}),
       localOrigin: `http://127.0.0.1:${bridgePort}`,
@@ -368,7 +372,7 @@ export async function runMini({
         : {
             resolveProvider: (saved) =>
               runtime.provider(
-                nativeV5
+                v5
                   ? {
                       ...saved,
                       irodoriV5: true,

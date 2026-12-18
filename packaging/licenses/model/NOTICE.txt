@@ -1,11 +1,12 @@
 Voice model bundled with TRPG Voice Bridge Mini
 
-File:        runtime/models/Irodori-TTS-859M-v4.1-Q4_K.gguf
-SHA-256:     a1c174f4552817e84dd6a2a020bc3d0589fd7f30d0c3db53ad04a1e69fb5dbfd
-Source:      https://huggingface.co/sakasegawa/Irodori-TTS-v4.1-Small-GGUF
-Revision:    66fe2cde1973fd44e7202fbe36df722103958188
-Model:       Irodori-TTS-v4.1-Small by Aratako
-             https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small
+File:        runtime/models/Irodori-TTS-1.3B-v5-Q4_K.gguf
+SHA-256:     aa211fe4f6da4f21fedf19099e4b468c06401aedf633d9c382dc88933c45e0f3
+Source:      https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-GGUF
+Revision:    2ee8d8a2446038ea34ef09d55f5c0ad51251af33
+Model:       Irodori-TTS-v5-Small by Aratako, converted from revision
+             c3d7e80b0a139367c55c366b1b66106fed10ba06
+             https://huggingface.co/Aratako/Irodori-TTS-v5-Small
 Codec:       Semantic-DACVAE-Japanese-32dim by Aratako, in the same file,
              fine-tuned from Meta's facebook/dacvae-watermarked
 Encoder:     the model card names sbintuitions/modernbert-ja-310m by
@@ -35,7 +36,8 @@ In addition to the license terms, the model card asks users:
 It also notes that a generated voice may coincidentally resemble a real
 person, and that the developers assume no liability for misuse.
 
-Citation requested by the model card:
+Citation requested by the model card (revision
+041d283300abd513046421c706165700e0b2c1dd):
 
-  Chihiro Arata, "Irodori-TTS: A Flow Matching-based Text-to-Speech Model with
-  Emoji-driven Style Control", 2026.
+  Chihiro Arata, "Irodori-TTS v5 Technical Report", arXiv:2612.20156, 2026.
+  https://arxiv.org/abs/2612.20156

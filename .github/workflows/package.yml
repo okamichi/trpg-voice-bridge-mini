@@ -96,4 +96,4 @@ jobs:
       - name: Create draft prerelease for review
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --draft --prerelease --title "$GITHUB_REF_NAME" --notes "Discord only, with the voice model inside (about 0.9 GB each). macOS packages are not notarized; Windows packages are unsigned. See README.txt in the package for startup instructions."
+        run: gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --draft --prerelease --title "$GITHUB_REF_NAME" --notes "Discord only, with the voice model inside (about 1.1 GB each). macOS packages are not notarized; Windows packages are unsigned. See README.txt in the package for startup instructions."

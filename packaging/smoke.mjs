@@ -1,7 +1,14 @@
 // Checks the Bridge Mini archive as a user gets it: extracted to a path with
 // spaces and Japanese, run from another directory, without Node on PATH.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -182,9 +189,14 @@ try {
   assert.match(output, /Discord Botにログインできませんでした/, output);
   assert.doesNotMatch(output, /内蔵TTSを開始できませんでした/, output);
   assert.equal(code, 1, output);
-  // Data is kept beside the executable.
+  // Data is kept beside the executable, in the directory of v5, the kind of
+  // the bundled model.
   assert.ok(existsSync(join(root, "data/bridge.sqlite")));
   assert.ok(existsSync(join(root, "data/discord.json")));
+  assert.match(
+    readFileSync(join(root, "data/model-kind.json"), "utf8"),
+    /"kind":"v5"/,
+  );
   console.log(`Bridge Mini package OK: ${archive}`);
 } finally {
   rmSync(temporary, { recursive: true, force: true });

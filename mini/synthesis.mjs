@@ -1,4 +1,4 @@
-import { MINI_STEPS } from "./model.mjs";
+import { V4_STEPS } from "./model.mjs";
 
 // speech.cpp speaks a line one sentence at a time. Given a reference voice or
 // a voice description, the model often plans two to four times too long an
@@ -56,7 +56,7 @@ export function joinShortSentences(text) {
 // the voice with that length given. The greeting and the sample a new voice
 // is made from go the same way. Every line speech.cpp is given starts with
 // LEAD; what Discord and the admin page show stays as written.
-export function shapeSynthesis(fetchImpl, steps = MINI_STEPS) {
+export function shapeSynthesis(fetchImpl, steps = V4_STEPS) {
   return async (input, init) => {
     if (
       init?.method !== "POST" ||
