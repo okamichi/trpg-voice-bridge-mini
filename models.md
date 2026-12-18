@@ -267,7 +267,7 @@ trpg-voice-bridge-mini.exe --data-dir .\data-drama3
 
 [Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) は、Irodori-TTSの新しい版です。文の中に英語のタグ（`[calm]` や `<whisper>…</whisper>` など）を書いて演技を指示したり、声の説明と話し方を分けて指定したりできます。
 
-ダウンロード、起動、声づくり、演技の付け方と、ローカルの LLM で演技の指示を英語タグにする LLM assist は [irodori-v5.md](irodori-v5.md) にあります。
+ダウンロード、起動、声づくり（候補を聴き比べて作る `/bridge design` を含む）、演技の付け方と、ローカルの LLM で演技の指示を英語タグにする LLM assist は [irodori-v5.md](irodori-v5.md) にあります。
 
 ## 注意
 

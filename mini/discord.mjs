@@ -3,8 +3,10 @@ import { check } from "../src/contracts.mjs";
 import { voiceCommand } from "../src/chat-voices.mjs";
 import { hasReferenceVoice } from "../src/provider.mjs";
 import { remakeVoice } from "../src/voice-defaults.mjs";
+import { DESIGNER } from "../src/voice-designer.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { HELP_TOPICS, helpText } from "./help.mjs";
+import { VoiceDesigner } from "./designer.mjs";
 
 // Everything Bridge Mini is operated with: five subcommands, a Collector
 // approval button, buttons that start a voice design and the list's pages.
@@ -70,6 +72,34 @@ export const COMMAND = {
       ],
     },
   ],
+};
+
+// Irodori-TTS v5 also has /bridge design, after /bridge voice.
+export const V5_COMMAND = {
+  ...COMMAND,
+  options: COMMAND.options.flatMap((option) =>
+    option.name === "voice"
+      ? [
+          option,
+          {
+            type: 1,
+            name: "design",
+            description:
+              "候補を聴き比べながら、あなただけに見える画面で声を作ります",
+            options: [
+              {
+                type: 3,
+                name: "character",
+                description: "キャラ名（VTTでの名前と同じにします）",
+                required: true,
+                autocomplete: true,
+                max_length: 200,
+              },
+            ],
+          },
+        ]
+      : [option],
+  ),
 };
 
 const EPHEMERAL = 64;
@@ -153,6 +183,8 @@ export class MiniDiscord {
     family = null,
     log = () => {},
     pairingPollMs = 1000,
+    // The clock and limits of /bridge design, for tests.
+    designerOptions = {},
   }) {
     Object.assign(this, { app, tts, family, log });
     this.engine = app.engine;
@@ -173,6 +205,14 @@ export class MiniDiscord {
     this.toldRefused = false;
     // Names a bare （ブリッジ声登録） was just answered with a button for.
     this.offered = new Map();
+    // Registrations /bridge design reports to its owner alone.
+    this.quietJobs = new Set();
+    this.voiceDesigner = new VoiceDesigner({
+      discord: this,
+      explain: miniReason,
+      log: (message) => this.log(message),
+      ...designerOptions,
+    });
     // Chat commands register at once; the form opens only from Discord.
     this.designer = {
       enabled: () => this.family === "irodori-v5",
@@ -212,17 +252,24 @@ export class MiniDiscord {
           "cfgScaleSpeaker",
           "emotionBoost",
         ],
+        // The forms and /bridge design share one limit.
+        designLimit: DESIGNER.slots,
+        designOthers: () => this.voiceDesigner.count(),
       });
       await this.attach(bot);
       return bot;
     };
   }
   async attach(bot) {
+    // A conversation does not outlive the bot it was started with.
+    if (this.bot) void this.voiceDesigner.endAll("reconnect");
     this.bot?.client.off("interactionCreate", this.onInteraction);
     this.bot = bot;
     bot.client.on("interactionCreate", this.onInteraction);
     try {
-      await bot.client.application?.commands.set([COMMAND]);
+      await bot.client.application?.commands.set([
+        this.family === "irodori-v5" ? V5_COMMAND : COMMAND,
+      ]);
     } catch {
       this.log(
         "スラッシュコマンドを登録できませんでした。Botを招待し直してください",
@@ -230,6 +277,7 @@ export class MiniDiscord {
     }
   }
   close() {
+    void this.voiceDesigner.close();
     clearInterval(this.timer);
     this.engine.off("notification", this.onNotification);
     this.engine.off("unread", this.onUnread);
@@ -276,20 +324,40 @@ export class MiniDiscord {
         (v) => v.id === character.voiceProfileId,
       );
       void this.post(
-        voiced
-          ? this.voicedChoice(character)
-          : {
-              content: `**${safe(character.displayName)}** の声を作りますか？`,
-              components: [
-                row(
-                  button(`mini:voice:${character.id}`, "声を作る", 1),
-                  button(`mini:cancel:${character.id}`, "キャンセル"),
-                ),
-              ],
-            },
+        this.withDesigner(
+          voiced
+            ? this.voicedChoice(character)
+            : {
+                content: `**${safe(character.displayName)}** の声を作りますか？`,
+                components: [
+                  row(
+                    button(`mini:voice:${character.id}`, "声を作る", 1),
+                    button(`mini:cancel:${character.id}`, "キャンセル"),
+                  ),
+                ],
+              },
+          character,
+        ),
       );
     });
     return event;
+  }
+  // v5 adds, before キャンセル, a button that opens /bridge design for the
+  // one who presses it: a line in the VTT cannot tell who wrote it.
+  withDesigner(offer, character) {
+    if (this.family !== "irodori-v5") return offer;
+    const [first] = offer.components;
+    const buttons = [...first.components];
+    buttons.splice(
+      buttons.length - 1,
+      0,
+      button(`mini:design:${character.id}`, "聴き比べて作る"),
+    );
+    return {
+      ...offer,
+      content: `${offer.content}\n「聴き比べて作る」は、押した人だけに見える画面で候補を聴き比べて作ります。`,
+      components: [row(...buttons), ...offer.components.slice(1)],
+    };
   }
   notification(n) {
     if (n.type === "characters.changed") this.reportVoiceCommands();
@@ -340,6 +408,8 @@ export class MiniDiscord {
       )
         continue;
       this.reported.add(job.id);
+      // /bridge design tells its owner alone.
+      if (this.quietJobs.delete(job.id)) continue;
       const name = safe(this.characterName(job.characterId));
       const offered = this.offered.get(
         normalizeName(this.characterName(job.characterId)),
@@ -774,6 +844,11 @@ export class MiniDiscord {
               { flags: EPHEMERAL },
             ),
           );
+        else if (sub === "design")
+          await this.voiceDesigner.start(
+            i,
+            i.options.getString("character") ?? "",
+          );
         else if (sub === "voice") {
           const name = i.options.getString("character") ?? "";
           const caption = (i.options.getString("description") ?? "").trim();
@@ -791,6 +866,10 @@ export class MiniDiscord {
             await this.design(i, name, { caption });
           }
         }
+        return;
+      }
+      if (i.customId?.startsWith("dz:")) {
+        await this.voiceDesigner.handle(i);
         return;
       }
       const [prefix, kind, id, action] = (i.customId ?? "").split(":");
@@ -824,7 +903,9 @@ export class MiniDiscord {
         const voiced = this.store.config.voiceProfiles.some(
           (v) => v.id === character.voiceProfileId,
         );
-        if (kind === "remake") await this.remake(i, character);
+        if (kind === "design")
+          await this.voiceDesigner.start(i, character.displayName);
+        else if (kind === "remake") await this.remake(i, character);
         else if (kind === "pick" && voiced && this.family === "irodori-v5")
           await this.offerChoice(i, character);
         else if (kind === "edit" || (kind === "pick" && voiced))

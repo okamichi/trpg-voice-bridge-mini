@@ -1311,15 +1311,25 @@ test("v5 offers to make a voice again or to change its settings, and opens the f
   const choice = () =>
     posts.findLast((m) => m.payload.content.includes("の声を作り直しますか"));
   await until(() => choice());
-  const [remake, keep, decline] = buttons(choice());
+  const [remake, keep, compare, decline] = buttons(choice());
   assert.deepEqual(
-    [remake.label, keep.label, decline.label],
-    ["声を作り直す", "声はそのまま設定を変える", "キャンセル"],
+    [remake.label, keep.label, compare.label, decline.label],
+    [
+      "声を作り直す",
+      "声はそのまま設定を変える",
+      "聴き比べて作る",
+      "キャンセル",
+    ],
   );
-  // Neither is the one to press: both are grey.
-  assert.deepEqual([remake.style, keep.style, decline.style], [2, 2, 2]);
+  // Neither is the one to press: all are grey.
+  assert.deepEqual(
+    [remake.style, keep.style, compare.style, decline.style],
+    [2, 2, 2, 2],
+  );
   assert.equal(remake.custom_id, `mini:remake:${character().id}`);
   assert.equal(keep.custom_id, `mini:edit:${character().id}`);
+  // The third opens /bridge design for whoever presses it.
+  assert.equal(compare.custom_id, `mini:design:${character().id}`);
 
   // Keeping the voice opens the settings form, heard with its reference.
   await send(interaction({ customId: keep.custom_id }));

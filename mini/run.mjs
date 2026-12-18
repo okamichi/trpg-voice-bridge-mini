@@ -11,6 +11,7 @@ import { createMini } from "./app.mjs";
 import { inviteUrl } from "./discord.mjs";
 import { V5_Q8_MODEL, MINI_STEPS } from "./model.mjs";
 import { ASSIST_TIMEOUT_MS } from "../src/llm-assist.mjs";
+import { designerUrl } from "../src/voice-designer-ai.mjs";
 
 const TOKEN_ENV = "TRPG_VOICE_BRIDGE_DISCORD_TOKEN";
 // SpeechRuntime's default wait suits Irodori's 0.9 GB. A model of tens of
@@ -129,11 +130,12 @@ export async function runMini({
       "irodori-v5-gguf": { type: "boolean" },
       "assist-llm-endpoint": { type: "string" },
       "assist-llm-timeout": { type: "string" },
+      "ai-voice-designer": { type: "boolean" },
     },
   });
   if (values.help) {
     console.log(
-      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data-v5・既定TTSポート8089)\n--irodori-v5-gguf (内蔵speech.cpp・Q8_0・保存先 data-v5)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})`,
+      `TRPG Voice Bridge Mini\n--help --version --data-dir <path> --port <1-65535> --tts-port <1-65535>\n--steps <1-100> (default ${MINI_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-v5 (外部TTS・保存先 data-v5・既定TTSポート8089)\n--irodori-v5-gguf (内蔵speech.cpp・Q8_0・保存先 data-v5)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})\n--ai-voice-designer (v5のみ。--assist-llm-endpoint のローカル llama-server が、/bridge design で声の説明と調整を提案する)`,
     );
     return;
   }
@@ -164,6 +166,16 @@ export async function runMini({
     values["assist-llm-timeout"],
     v5,
   );
+  let designerAi;
+  if (values["ai-voice-designer"]) {
+    try {
+      designerAi = { endpoint: designerUrl(assistLlm?.endpoint).href };
+    } catch {
+      console.warn(
+        "AI声作りを使うには v5 とローカルの --assist-llm-endpoint が必要です。AI声作りなしで起動します。",
+      );
+    }
+  }
   const place = external ? null : layout();
   if (nativeV5) {
     place.model = resolve(
@@ -343,6 +355,7 @@ export async function runMini({
       ],
       model: place?.model,
       family,
+      ...(designerAi ? { designerOptions: { ai: designerAi } } : {}),
       localOrigin: `http://127.0.0.1:${bridgePort}`,
       tts: () =>
         runtime
