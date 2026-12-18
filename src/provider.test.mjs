@@ -404,6 +404,70 @@ test("v5 reads a voice saved with a speed out of its range at the nearest end", 
   );
 });
 
+// The options speech.cpp 0.19.0 lists for Irodori-TTS v5-Small, and those it
+// lists for DeNA's PDD distillations, which take neither the steps nor the
+// guidance's settings.
+const V5_OPTIONS = [
+  "voice",
+  "language",
+  "seed",
+  "speed",
+  "seconds",
+  "duration_scale",
+  "steps",
+  "instructions",
+  "cfg_scale_text",
+  "cfg_scale_speaker",
+  "cfg_guidance_mode",
+  "cfg_min_t",
+  "cfg_max_t",
+  "keep_tail",
+  "cfg_scale_instructions",
+  "voice_caption",
+  "cfg_scale_voice_caption",
+  "cfg_scale_tag",
+  "original_text",
+];
+const PDD_OPTIONS = [
+  "voice",
+  "language",
+  "seed",
+  "speed",
+  "seconds",
+  "duration_scale",
+  "instructions",
+  "keep_tail",
+  "voice_caption",
+  "original_text",
+  "codec_decoder",
+];
+// A speech.cpp that serves a model with these options, and records the
+// bodies of its synthesis requests.
+function nativeV5(options) {
+  const bodies = [];
+  let listed = 0;
+  const fetchImpl = async (url, request) => {
+    if (String(url).endsWith("/v1/models")) {
+      listed++;
+      return Response.json({
+        data: [
+          {
+            id: "irodori-tts-v5",
+            speech: {
+              task: "synthesis",
+              voices: [{ name: "none" }, { name: voice.voiceId }],
+              options: options.map((name) => ({ name })),
+            },
+          },
+        ],
+      });
+    }
+    bodies.push(JSON.parse(request.body));
+    return new Response(mockWav());
+  };
+  return { bodies, fetchImpl, listed: () => listed };
+}
+
 test("native v5 keeps the Japanese cue, style, and reference in their own speech.cpp fields", async () => {
   const native = {
     type: "speech",
@@ -411,11 +475,7 @@ test("native v5 keeps the Japanese cue, style, and reference in their own speech
     baseUrl: "http://tts.invalid",
     steps: 40,
   };
-  const bodies = [];
-  const fetchImpl = async (_url, request) => {
-    bodies.push(JSON.parse(request.body));
-    return new Response(mockWav());
-  };
+  const { bodies, fetchImpl } = nativeV5(V5_OPTIONS);
   const settings = {
     ...voice,
     v5Steps: 32,
@@ -447,6 +507,42 @@ test("native v5 keeps the Japanese cue, style, and reference in their own speech
       cfg_scale_voice_caption: 3,
     },
     { ...common, voice: voice.voiceId, cfg_scale_speaker: 2 },
+  ]);
+});
+
+test("native v5 sends PDD neither the steps nor the guidance's scales a voice has saved", async () => {
+  const native = {
+    type: "speech",
+    irodoriV5: true,
+    baseUrl: "http://tts.invalid",
+    steps: 40,
+  };
+  const { bodies, fetchImpl, listed } = nativeV5(PDD_OPTIONS);
+  const settings = {
+    ...voice,
+    v5Steps: 32,
+    cfgScaleText: 2,
+    cfgScaleVoice: 3,
+    cfgScaleStyle: 4,
+    cfgScaleTag: 5,
+    cfgScaleSpeaker: 2,
+  };
+  const line = "（演技：内緒話）（笑いをこらえて）本当に？";
+  await synthesize(line, { ...settings, voiceId: "none" }, native, {
+    fetchImpl,
+  });
+  await synthesize(line, settings, native, { fetchImpl });
+  // Each request reads the model's options, as the v4 path does.
+  assert.equal(listed(), 2);
+  const common = {
+    input: "[stifled laugh]本当に？",
+    instructions: "内緒話",
+    speed: 1,
+    response_format: "wav",
+  };
+  assert.deepEqual(bodies, [
+    { ...common, voice: "none", seed: 1, voice_caption: voice.caption },
+    { ...common, voice: voice.voiceId },
   ]);
 });
 

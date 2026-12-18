@@ -206,7 +206,7 @@ function irodoriV5Payload(
   text,
   voice,
   provider,
-  { referencePath, fixedSeed, assisted } = {},
+  { referencePath, fixedSeed, assisted, model } = {},
 ) {
   voiceSchema(voice);
   const delivery = irodoriV5Delivery(text);
@@ -216,11 +216,16 @@ function irodoriV5Payload(
   const hasReference =
     Boolean(referencePath) || hasReferenceVoice(voice.voiceId);
   if (provider.type === "speech") {
+    // speech.cpp refuses an option its model does not take: DeNA's PDD
+    // distillations of v5 take neither the steps nor the guidance's scales,
+    // whatever a voice or --steps has saved.
+    const tuned = (name, value) =>
+      model?.speech.options?.some((o) => o.name === name) ? value : undefined;
     return JSON.stringify({
       input,
       voice: hasReference ? voice.voiceId : "none",
       response_format: "wav",
-      steps: voice.v5Steps ?? provider.steps ?? 40,
+      steps: tuned("steps", voice.v5Steps ?? provider.steps ?? 40),
       speed: v5Speed(voice.speed),
       seed:
         fixedSeed || !hasReference
@@ -228,18 +233,18 @@ function irodoriV5Payload(
           : undefined,
       voice_caption: (!hasReference && voice.caption.trim()) || undefined,
       instructions: styleCaption || undefined,
-      cfg_scale_text: voice.cfgScaleText ?? undefined,
+      cfg_scale_text: tuned("cfg_scale_text", voice.cfgScaleText ?? undefined),
       cfg_scale_speaker: hasReference
-        ? (voice.cfgScaleSpeaker ?? undefined)
+        ? tuned("cfg_scale_speaker", voice.cfgScaleSpeaker ?? undefined)
         : undefined,
       cfg_scale_voice_caption:
         !hasReference && voice.caption.trim()
-          ? (voice.cfgScaleVoice ?? undefined)
+          ? tuned("cfg_scale_voice_caption", voice.cfgScaleVoice ?? undefined)
           : undefined,
       cfg_scale_instructions: styleCaption
-        ? (voice.cfgScaleStyle ?? undefined)
+        ? tuned("cfg_scale_instructions", voice.cfgScaleStyle ?? undefined)
         : undefined,
-      cfg_scale_tag: voice.cfgScaleTag ?? undefined,
+      cfg_scale_tag: tuned("cfg_scale_tag", voice.cfgScaleTag ?? undefined),
     });
   }
   return JSON.stringify({
@@ -273,7 +278,7 @@ function irodoriV5Payload(
 }
 
 export function payload(text, v, p, deliveryCaptionMode = "append", model) {
-  if (p.irodoriV5) return irodoriV5Payload(text, v, p);
+  if (p.irodoriV5) return irodoriV5Payload(text, v, p, { model });
   if (p.type === "speech") {
     const { body, lead } = speechRequest(text, v, deliveryCaptionMode, model);
     return JSON.stringify({ ...body, input: lead + body.input });
@@ -357,6 +362,9 @@ export async function synthesize(
       await uploadVoice(provider, id, wav, fetchImpl, signal);
     voice = { ...voice, voiceId: id };
   }
+  // A v5 request to speech.cpp carries only the options its model lists.
+  if (provider.type === "speech" && provider.irodoriV5)
+    model ??= await speechModel(provider, fetchImpl, signal);
   if (provider.type === "speech" && !provider.irodoriV5) {
     model ??= await speechModel(provider, fetchImpl, signal);
     return synthesizeSpeech(text, voice, provider, {
@@ -385,6 +393,7 @@ export async function synthesize(
           referencePath,
           fixedSeed,
           assisted,
+          model,
         })
       : payload(text, voice, provider, deliveryCaptionMode),
     signal: AbortSignal.any([
