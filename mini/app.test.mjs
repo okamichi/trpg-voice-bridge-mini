@@ -1433,14 +1433,16 @@ test("v5 registers a chat command with a description at once, with one way of sp
   assert.equal(made.sampleStyle, undefined);
   assert.ok(!posts.some((m) => m.payload.content.includes("声づくり")));
 
-  // Registered again, it keeps its seed and its way of speaking.
+  // Registered again, it keeps its seed; the way of speaking it had may name
+  // another voice's age or sex, and without an LLM the default replaces it.
   mini.app.store.change((c) => {
-    c.voiceProfiles.find((v) => v.id === made.id).style = "淡々と。";
+    c.voiceProfiles.find((v) => v.id === made.id).style =
+      "低い男性の声で淡々と。";
   });
   await say("（ブリッジ声登録）高く明るい声。");
   await until(() => voice()?.caption === "高く明るい声。");
   assert.equal(voice().seed, made.seed);
-  assert.equal(voice().style, "淡々と。");
+  assert.equal(voice().style, V5_SAMPLE_STYLE);
 
   // A voice saved with only the way it was made with reads lines with it.
   mini.app.store.change((c) => {

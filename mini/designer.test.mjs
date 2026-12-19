@@ -69,7 +69,7 @@ function wavFor(body) {
 
 async function setup(
   t,
-  { dataDir: shared, clock, assistLlm, askAi, tuning } = {},
+  { dataDir: shared, clock, assistLlm, askAi, askStyle, tuning } = {},
 ) {
   const dataDir = shared ?? mkdtempSync(join(tmpdir(), "mini-designer-"));
   const fake = fakeDiscord();
@@ -77,6 +77,7 @@ async function setup(
     generations = [],
     urls = [],
     llm = [],
+    logs = [],
     registered = [];
   // The TTS can be held, and a synthesis or a registration made to fail, by
   // the test.
@@ -111,10 +112,14 @@ async function setup(
     ...(tuning ? { tuning } : {}),
     installed: true,
     pairingPollMs: 5,
-    log: () => {},
+    log: (message) => logs.push(message),
     designerOptions: {
       clock,
-      ...(askAi ? { ai: { endpoint: "http://127.0.0.1:1234/v1" }, askAi } : {}),
+      ...(askAi || askStyle
+        ? { ai: { endpoint: "http://127.0.0.1:1234/v1" } }
+        : {}),
+      ...(askAi ? { askAi } : {}),
+      ...(askStyle ? { askStyle } : {}),
     },
     providerOptions: {
       resolveProvider: (saved) => ({
@@ -447,6 +452,7 @@ async function setup(
     generations,
     urls,
     llm,
+    logs,
     registered,
     close,
     interaction,
@@ -1237,4 +1243,78 @@ test("the LLM's proposal waits to be taken; its changes to the voice heard apply
       ),
   );
   assert.ok(!s.posts.some((m) => /LLM|かすれている/.test(m.payload.content)));
+});
+
+test("a described chat command on v5 is registered at once with the way of speaking the LLM wrote, or the default", async (t) => {
+  const asked = [];
+  let answer = async () => "高めの若い女性の声で、明るく弾むように。";
+  const s = await setup(t, {
+    askStyle: async (input, options) => {
+      asked.push({ input, options });
+      return answer();
+    },
+  });
+  await s.mini.login("token-1");
+  await s.command("join");
+  await s.connect();
+  const caption = "高めの若い女性の声。明るく澄んだ響き。";
+  assert.equal((await s.say(`（ブリッジ声登録）${caption}`)).status, "queued");
+  await until(() => s.voice());
+  const [{ input, options }] = asked;
+  assert.equal(input.endpoint, "http://127.0.0.1:1234/v1");
+  assert.equal(input.caption, caption);
+  assert.equal(input.line, IRODORI_V5_VOICE_CONFIRMATION);
+  assert.ok(options.signal, "a cancelled registration stops the request");
+  // The reference is made with it, and every line is read with it.
+  const made = s.generations.at(-1);
+  assert.equal(made.voice, "none");
+  assert.equal(made.irodori.voice_caption, caption);
+  assert.equal(
+    made.irodori.style_caption,
+    "高めの若い女性の声で、明るく弾むように。",
+  );
+  assert.equal(s.voice().style, "高めの若い女性の声で、明るく弾むように。");
+  assert.equal(s.voice().sampleStyle, undefined);
+  await until(() =>
+    s.posts.some((m) => m.payload.content.includes("** の声を登録しました")),
+  );
+  const before = s.generations.length;
+  await s.say("こんにちは。");
+  await until(() => s.generations.length > before);
+  assert.equal(
+    s.generations.at(-1).irodori.style_caption,
+    "高めの若い女性の声で、明るく弾むように。",
+  );
+  assert.equal(s.mini.discord.voiceDesigner.count(), 0, "no screen opens");
+
+  // Made again, without an answer from the LLM, the voice takes the default;
+  // why is logged.
+  answer = async () => {
+    throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
+  };
+  const seed = s.voice().seed;
+  await s.say("（ブリッジ声登録）低い男性の声。");
+  await until(() => s.voice()?.caption === "低い男性の声。");
+  assert.equal(s.voice().seed, seed);
+  assert.equal(s.voice().style, V5_SAMPLE_STYLE);
+  assert.equal(s.generations.at(-1).irodori.style_caption, V5_SAMPLE_STYLE);
+  assert.ok(
+    s.logs.some((m) =>
+      m.includes(
+        "話し方をLLMで作れなかったので、既定の話し方で登録します（15秒以内に返ってきませんでした）",
+      ),
+    ),
+  );
+  answer = async () => {
+    throw new LlmBusyError();
+  };
+  await s.say("（ブリッジ声登録）明るい少年の声。");
+  await until(() => s.voice()?.caption === "明るい少年の声。");
+  assert.ok(
+    s.logs.some((m) => m.includes("LLM がチャットの読み上げに使われていて")),
+  );
+  // The design never asks for it: its way of speaking is shown and edited.
+  await s.voiceCommand(NAME, { description: "穏やかな声。" });
+  await s.made(1);
+  assert.equal(asked.length, 3);
 });

@@ -124,6 +124,10 @@ export function createMini({
   // a chat command with a description registers at once, and a voice is
   // designed only from Discord.
   app.engine.chatVoices.designer = null;
+  // A v5 voice registered from a chat command is made with the way of
+  // speaking the LLM writes for it, where there is one.
+  app.engine.chatVoices.speakingStyle = (caption, line, signal) =>
+    discord.voiceDesigner.speakingStyle(caption, line, signal);
   const tidy = new VoiceTidy({
     store: app.store,
     engine: app.engine,

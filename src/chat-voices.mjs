@@ -41,6 +41,10 @@ export class ChatVoices {
     // Names someone is designing a voice for in Bridge Mini's conversation,
     // by character ID: no other registration starts for them meanwhile.
     this.reservations = new Map();
+    // speakingStyle(caption, line, signal), when Bridge Mini has an LLM for
+    // it, gives the way of speaking a v5 voice registered from a chat
+    // command is made with, or nothing for the default.
+    this.speakingStyle = null;
   }
   reserve(characterId, holder) {
     check(
@@ -168,7 +172,8 @@ export class ChatVoices {
                 caption: command.caption,
               };
               // A v5 voice is made and read with one way of speaking: the
-              // one it has, or the default.
+              // one it has, or the default. One registered at once has it
+              // written for its description instead (run()).
               if (engine.config.provider.irodoriV5) {
                 voice.style ??= voice.sampleStyle ?? V5_SAMPLE_STYLE;
                 delete voice.sampleStyle;
@@ -346,6 +351,18 @@ export class ChatVoices {
             )
           ).family,
         );
+      // A v5 voice registered at once is made with the way of speaking it is
+      // read with, written for its description: the one it had may name
+      // another voice's age or sex. Without one from the LLM, the default.
+      if (!task.designer && task.provider.irodoriV5) {
+        this.valid(task);
+        task.voice.style =
+          (await this.speakingStyle?.(
+            task.voice.caption,
+            task.voice.sample,
+            task.controller.signal,
+          )) || V5_SAMPLE_STYLE;
+      }
       this.valid(task);
       const wav = task.designer
         ? await task.designer.run(task, () => this.valid(task))

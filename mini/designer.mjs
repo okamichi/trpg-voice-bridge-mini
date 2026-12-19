@@ -26,7 +26,10 @@ import {
   speedRange,
 } from "../src/voice-designer.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
-import { requestVoiceProposal } from "../src/voice-designer-ai.mjs";
+import {
+  requestSpeakingStyle,
+  requestVoiceProposal,
+} from "../src/voice-designer-ai.mjs";
 import { LlmBusyError } from "../src/llm-gate.mjs";
 import { VOICE_DESIGN_TIP } from "../src/voice-defaults.mjs";
 
@@ -89,7 +92,8 @@ const tryActing = (name) =>
 export class VoiceDesigner {
   // discord is MiniDiscord: its engine, store, family, tuning, bot and checks.
   // explain turns a registration's reason into words for Discord. ai, when
-  // given, is the llama-server the LLM's proposals come from.
+  // given, is the llama-server the LLM's proposals come from, and the way of
+  // speaking of a voice registered from a chat command.
   constructor({
     discord,
     explain = (reason) => reason,
@@ -97,9 +101,10 @@ export class VoiceDesigner {
     limits = {},
     ai,
     askAi = requestVoiceProposal,
+    askStyle = requestSpeakingStyle,
     log = () => {},
   }) {
-    Object.assign(this, { discord, explain, log, ai, askAi });
+    Object.assign(this, { discord, explain, log, ai, askAi, askStyle });
     this.aiTail = Promise.resolve();
     this.engine = discord.engine;
     this.store = discord.store;
@@ -129,6 +134,27 @@ export class VoiceDesigner {
     return [...this.sessions.values()].some(
       (s) => s.characterId === characterId,
     );
+  }
+  // The way of speaking the LLM writes for a v5 voice registered from a chat
+  // command, its description and the line its reference says. Nothing, for
+  // the default, without the LLM or when it gave none in time; why is logged.
+  async speakingStyle(caption, line, signal) {
+    if (!this.ai) return undefined;
+    try {
+      return await this.askStyle({ ...this.ai, caption, line }, { signal });
+    } catch (error) {
+      if (!signal?.aborted)
+        this.log(
+          `話し方をLLMで作れなかったので、既定の話し方で登録します（${
+            error instanceof LlmBusyError
+              ? error.message
+              : error?.name === "TimeoutError"
+                ? "15秒以内に返ってきませんでした"
+                : String(error?.message ?? error).slice(0, 100)
+          }）`,
+        );
+      return undefined;
+    }
   }
 
   // Starts a design for the one who asked. from "fix" starts from the voice
