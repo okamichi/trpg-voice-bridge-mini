@@ -137,9 +137,12 @@ export function voiceSchema(v) {
     "cfgScaleTag",
     "cfgScaleCaption",
     "cfgScaleSpeaker",
-    // v5's Style caption for a line that names no delivery of its own. A
-    // voice without it holds no such key.
+    // v5's way of speaking (instructions), sent when the reference is made
+    // and with every line that names no delivery of its own. A voice
+    // without it holds no such key.
     "style",
+    // The way of speaking a v5 voice was made with, saved apart from style
+    // before the two became one. Read as style by a voice that has none.
     "sampleStyle",
     // Mini's 感情ブースト. A voice without it holds no such key.
     "emotionBoost",
@@ -157,7 +160,11 @@ export function voiceSchema(v) {
     "試聴の話し方は200文字以内です",
   );
   check(
-    v.sample === undefined || sampleText(v.sample, v.sampleStyle !== undefined),
+    v.sample === undefined ||
+      sampleText(
+        v.sample,
+        v.sampleStyle !== undefined || v.style !== undefined,
+      ),
     "試聴セリフが不正です",
   );
   check(

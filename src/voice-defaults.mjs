@@ -27,13 +27,16 @@ export const DRAMA_VOICE_CONFIRMATION =
 export const IRODORI_V5_VOICE_CONFIRMATION =
   "やあ、来てくれたんだね！ それで、今日はどこへ行こうか？";
 
+// The way of speaking a new v5 voice is given: its reference is made with it
+// and its lines are read with it. A reference read flatly reads every line
+// flatly.
 export const V5_SAMPLE_STYLE = "自然な会話調。呼びかけと質問に抑揚をつける。";
 
-// The first line of a v5 form that makes a voice from its description, shown
-// just under Discord's own notice. A description that left the sex out gave
-// a voice of another; naming it in the delivery as well made it hold.
+// A line of the v5 design's messages. A description that left the sex out
+// gave a voice of another; naming it in the way of speaking as well made it
+// hold.
 export const VOICE_DESIGN_TIP =
-  "TIPS: 声の説明や試聴の話し方に、具体的な年齢・性別・声の高さも入れるとよいでしょう";
+  "TIPS: 声の説明や話し方に、具体的な年齢・性別・声の高さも入れるとよいでしょう";
 
 export function voiceConfirmation(family) {
   if (family === "irodori-v5") return IRODORI_V5_VOICE_CONFIRMATION;

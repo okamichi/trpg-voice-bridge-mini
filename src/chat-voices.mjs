@@ -9,6 +9,7 @@ import { AUDIO_LIMIT, hasReferenceVoice } from "./provider.mjs";
 import { currentVoiceConstraints } from "./voice-constraints.mjs";
 import {
   NEW_VOICE_DEFAULTS,
+  V5_SAMPLE_STYLE,
   newVoiceSeed,
   remakeVoice,
   voiceConfirmation,
@@ -166,6 +167,12 @@ export class ChatVoices {
                   `${character.displayName.slice(0, 150)}の声 ${stamp} ${job.id.slice(0, 8)}`,
                 caption: command.caption,
               };
+              // A v5 voice is made and read with one way of speaking: the
+              // one it has, or the default.
+              if (engine.config.provider.irodoriV5) {
+                voice.style ??= voice.sampleStyle ?? V5_SAMPLE_STYLE;
+                delete voice.sampleStyle;
+              }
               voiceSchema(voice);
             }
           } catch (error) {
@@ -230,13 +237,12 @@ export class ChatVoices {
       ...(job.reason ? { reason: job.reason } : {}),
     };
   }
-  // Starts a voice design that no chat command asked for: Bridge Mini opens the
-  // Discord form from a slash command. The caller's designer is used whether
+  // Starts a voice design that no chat command asked for: Bridge Mini
+  // registers what its design heard. The caller's designer is used whether
   // or not designs for chat commands are enabled. Throws when it cannot start.
-  // mode, for v5, is the form the design opens with: "reference" makes the
-  // voice's reference from its description, "settings" changes the rest.
-  // reservation is the holder that reserved the name, if one did. done
-  // settles when the registration has ended, however it ended.
+  // mode is the form Bridge's design opens with, for v5. reservation is the
+  // holder that reserved the name, if one did. done settles when the
+  // registration has ended, however it ended.
   design(character, designer, { caption = "", base, mode, reservation } = {}) {
     const { engine, store, records } = this;
     check(!this.closed, "アプリ終了中です", 503);

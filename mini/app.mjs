@@ -55,7 +55,7 @@ export function createMini({
   installed,
   log = (message) => console.error(message),
   pairingPollMs,
-  // The clock and limits of /bridge design, for tests.
+  // The clock, limits and LLM of the voice design, for tests.
   designerOptions,
 }) {
   let discord, extension;
@@ -120,8 +120,10 @@ export function createMini({
     designerOptions,
   });
   discord.extension = extension;
-  // Replaces the extension's designer, which follows Bridge's admin setting.
-  app.engine.chatVoices.designer = discord.designer;
+  // Replaces the extension's designer, which follows Bridge's admin setting:
+  // a chat command with a description registers at once, and a voice is
+  // designed only from Discord.
+  app.engine.chatVoices.designer = null;
   const tidy = new VoiceTidy({
     store: app.store,
     engine: app.engine,

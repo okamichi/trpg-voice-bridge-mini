@@ -1,42 +1,37 @@
-// /bridge design: a voice made in a conversation only its owner sees. The
-// description is typed or made from choices, candidates that differ only in
-// their seed are heard side by side, the one chosen is tried with other lines
-// and acting, and it is registered with its reading settings. Every answer,
-// sound and button is an ephemeral reply to the owner's latest interaction;
-// nothing goes to the shared channel. LLM proposals are opt-in.
+// 声づくり: a voice made in a conversation only its owner sees, for every
+// model. One preview is made from the voice's settings and heard; each change
+// makes it again from all of them, until it is registered. v5 decides the
+// description first (typed, made from choices or with the LLM); v4 and
+// Drama 3 are given one, or start from the voice they have, as v5 does to
+// fix a voice. Every answer, sound and button is an ephemeral reply to the
+// owner's latest interaction; a design started from the buttons under a
+// chat line also rewrites that message, without the sounds.
 import { randomBytes } from "node:crypto";
 import { check } from "../src/contracts.mjs";
-import { V5_SPEED } from "../src/irodori-v5.mjs";
+import { hasReferenceVoice } from "../src/provider.mjs";
 import { encodeOggOpus, loadOpus } from "../src/audio-format.mjs";
+import { currentVoiceConstraints } from "../src/voice-constraints.mjs";
 import {
   ACTED_TRIAL_LINE,
-  CFG_KEYS,
-  CFG_LABELS,
-  CandidateScheduler,
+  CAPTION_EXAMPLE,
+  CAPTION_LABELS,
+  CFG_FIELDS,
   DESIGNER,
   DesignDraft,
-  NORMAL_TRIAL_LINE,
-  STYLE_PRESETS,
-  TRIAL_ACTS,
+  STYLE_LABEL,
   VOICE_PITCHES,
   VOICE_TIMBRES,
-  actedLine,
-  canStepSpeed,
   checkTrialLine,
+  designKind,
+  speedRange,
 } from "../src/voice-designer.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { requestVoiceProposal } from "../src/voice-designer-ai.mjs";
 import { LlmBusyError } from "../src/llm-gate.mjs";
-import {
-  IRODORI_V5_VOICE_CONFIRMATION,
-  VOICE_DESIGN_TIP,
-} from "../src/voice-defaults.mjs";
+import { VOICE_DESIGN_TIP } from "../src/voice-defaults.mjs";
 
 const EPHEMERAL = 64;
 const row = (...components) => ({ type: 1, components });
-// The first line of a form for what a voice is made from, under Discord's
-// notice.
-const tip = { type: 10, content: VOICE_DESIGN_TIP };
 const button = (custom_id, label, { style = 2, disabled = false } = {}) => ({
   type: 2,
   custom_id,
@@ -71,33 +66,30 @@ const cut = (text, length) => {
     ? `${parts.slice(0, length).join("")}…`
     : parts.join("");
 };
+const oneLine = (text) =>
+  String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
 const safe = (value, length = 300) =>
-  cut(
-    String(value ?? "")
-      .replace(/[\\`*_~|<>@]/g, "")
-      .replace(/\s+/g, " ")
-      .trim(),
-    length,
-  );
+  cut(oneLine(String(value ?? "").replace(/[\\`*_~|<>@]/g, "")), length);
 const plain = (content, extra = {}) => ({
   content,
   allowedMentions: { parse: [] },
   ...extra,
 });
+const collator = new Intl.Collator("ja");
 // Discord takes about this much in one message; more is sent as Opus.
 const UPLOAD_LIMIT = 8 * 1024 * 1024;
 const opusCache = new WeakMap();
-const STATUS = {
-  waiting: "生成待ち",
-  queued: "順番待ち（ほかの読み上げのあと）",
-  generating: "生成中…",
-  skipped: "見送り（時間の目安を超えるため）",
-  stopped: "止めました",
-};
+// A select menu holds 25 choices.
+const LIST_SIZE = 25;
+const tryActing = (name) =>
+  `試しに **${name}** として \`（喜び）こんにちは！\` のように、感情を付けて発言してみてください。書き方は \`/bridge help topic:感情\``;
 
 export class VoiceDesigner {
-  // discord is MiniDiscord: its engine, store, family, bot and checks.
-  // explain turns a registration's reason into words for Discord.
+  // discord is MiniDiscord: its engine, store, family, tuning, bot and checks.
+  // explain turns a registration's reason into words for Discord. ai, when
+  // given, is the llama-server the LLM's proposals come from.
   constructor({
     discord,
     explain = (reason) => reason,
@@ -118,19 +110,11 @@ export class VoiceDesigner {
     this.slots = limits.slots ?? DESIGNER.slots;
     this.sessions = new Map();
     this.closed = false;
-    this.scheduler = new CandidateScheduler({
-      run: (request, candidate, options) =>
-        this.makeCandidate(request.session, candidate, options),
-      budgetMs: limits.budgetMs ?? DESIGNER.budgetMs,
-      now: this.now,
-      setTimer: this.setTimer,
-      clearTimer: this.clearTimer,
-    });
   }
   count() {
     return this.sessions.size;
   }
-  // What the model takes of the step count and the CFG: DeNA's PDD
+  // What a v5 model takes of the step count and the CFG: DeNA's PDD
   // distillations take neither, and their fields are left out.
   tuning() {
     return this.discord.tuning ?? { steps: true, cfg: true };
@@ -147,15 +131,14 @@ export class VoiceDesigner {
     );
   }
 
-  // From /bridge design or the button under a bare （ブリッジ声登録）: the
-  // one who asked gets the conversation.
-  async start(i, name) {
+  // Starts a design for the one who asked. from "fix" starts from the voice
+  // the character has, its reference included; otherwise from caption, or
+  // for v5 from 説明を決める. v5 keeps a voice's settings and seed, and v4 a
+  // fixed voice's settings. origin is the message under a chat line whose
+  // button was pressed, and who pressed it. update answers by editing the
+  // message the interaction came from, as the choice of /bridge voice is.
+  async start(i, name, { caption = "", from, origin, update = false } = {}) {
     check(!this.closed, "アプリ終了中です", 503);
-    check(
-      this.discord.family === "irodori-v5",
-      "聴き比べて声を作る機能は、Irodori-TTS v5 で起動したときに使えます。今のモデルでは `/bridge voice` を使ってください",
-      409,
-    );
     check(this.discord.bot, "Discord Botにログインしてください", 503);
     name = String(name ?? "");
     check(
@@ -164,6 +147,7 @@ export class VoiceDesigner {
         !/[<>\u0000-\u001f\u007f]/.test(name),
       "キャラ名が不正です",
     );
+    caption = String(caption ?? "").trim();
     this.discord.requireTts();
     const mine = [...this.sessions.values()].find(
       (s) => s.userId === i.user.id,
@@ -187,7 +171,7 @@ export class VoiceDesigner {
       return;
     }
     check(
-      this.sessions.size + (this.discord.bot.designCount?.() ?? 0) < this.slots,
+      this.sessions.size < this.slots,
       `声づくりは同時に${this.slots}件までです。ほかの声づくりが終わってから、もう一度実行してください`,
       429,
     );
@@ -198,39 +182,86 @@ export class VoiceDesigner {
         "このキャラは、ほかの人が声づくりの最中です。終わってからもう一度実行してください",
         409,
       );
+    const kind = designKind(this.discord.family);
+    const fix = from === "fix";
     const { character, created } = ensureCharacter(this.store, name);
     if (created) this.engine.notify("characters.changed");
     check(character.enabled, "キャラが無効です");
-    const id = randomBytes(6).toString("hex");
-    // No other registration of this name starts until the design ends.
-    this.engine.chatVoices.reserve(character.id, id);
     const current = this.store.config.voiceProfiles.find(
       (v) => v.id === character.voiceProfileId,
     );
+    if (fix) {
+      check(
+        current,
+        "このキャラにはまだ声がありません。「新しく声を作る」で作ってください",
+      );
+      check(
+        kind !== "v5" || hasReferenceVoice(current.voiceId),
+        "この声には参照音声がありません。「新しく声を作る」で作ってください",
+      );
+    }
+    check(kind === "v5" || fix || caption, "声の説明を入力してください");
+    const draft = new DesignDraft({
+      kind,
+      current,
+      from: fix ? "fix" : kind === "v5" ? "remake" : "new",
+    });
+    if (caption) draft.setCaption(caption);
+    const id = randomBytes(6).toString("hex");
+    // No other registration of this name starts until the design ends.
+    this.engine.chatVoices.reserve(character.id, id);
     const s = {
       id,
+      kind,
       userId: i.user.id,
       guildId: i.guildId,
       characterId: character.id,
       name: character.displayName,
       remake: !!current,
       provider: structuredClone(this.engine.config.provider),
-      draft: new DesignDraft({ current }),
-      screen: "start",
+      draft,
+      screen: caption || fix ? "main" : "describe",
       version: 0,
       notice: "",
       controller: new AbortController(),
       last: i,
       sentAudio: "",
+      origin,
     };
     this.sessions.set(id, s);
     this.renew(s);
     try {
-      await i.reply({ ...(await this.render(s)), flags: EPHEMERAL });
+      if (!i.deferred && !i.replied)
+        await (update ? i.deferUpdate() : i.deferReply({ flags: EPHEMERAL }));
+      await this.refreshConstraints(s);
+      if (s.screen === "main") this.make(s);
+      void this.tellOrigin(s, "busy");
+      await this.publish(s);
     } catch (error) {
-      this.end(s, "failed", false);
+      await this.end(s, "failed", false);
       throw error;
     }
+  }
+  // v4's MeanFlow model takes 4 steps and no CFG; the design learns it from
+  // the model, as the voice it registers is saved for it.
+  async refreshConstraints(s) {
+    try {
+      s.constraints = await currentVoiceConstraints(
+        s.provider,
+        this.engine.options?.fetchImpl ?? fetch,
+      );
+    } catch {
+      /* the fields of a model that cannot be read are all offered */
+    }
+  }
+  fixedSteps(s) {
+    return s.kind === "v4" ? (s.constraints?.fixedSteps ?? null) : null;
+  }
+  // Whether 詳細設定 is offered: v5 where the model takes the CFG, v4 but
+  // for MeanFlow, never Drama 3.
+  hasAdvanced(s) {
+    if (s.kind === "v5") return this.tuning().cfg;
+    return s.kind === "v4" && this.fixedSteps(s) === null;
   }
 
   renew(s) {
@@ -251,10 +282,19 @@ export class VoiceDesigner {
     void this.end(s, "expired");
   }
   busy(s) {
-    return !!(s.aiRequest || s.trialRun || s.regen?.active || s.registering);
+    return !!(s.aiRequest || s.job || s.registering);
   }
-  generating(s) {
-    return !!s.request?.active;
+  // What stops an operation while the design is busy.
+  idle(s) {
+    check(
+      !this.busy(s),
+      s.registering
+        ? "登録しています。終わるまでお待ちください"
+        : s.aiRequest
+          ? "LLMが提案を作っています。お待ちください"
+          : "生成中です。できあがるまでお待ちください",
+      409,
+    );
   }
 
   async handle(i) {
@@ -263,7 +303,7 @@ export class VoiceDesigner {
       const s = this.sessions.get(id);
       check(
         s && !s.ended,
-        "この声づくりは終了しています。もう一度 `/bridge design` を実行してください",
+        "この声づくりは終了しています。もう一度 `/bridge voice` を実行してください",
         410,
       );
       check(
@@ -274,10 +314,9 @@ export class VoiceDesigner {
       if (version === "end") {
         check(!s.registering, "登録中です。終わってから操作してください", 409);
         await i.update(
-          plain(
-            "前の声づくりを終了しました。もう一度 `/bridge design` を実行してください。",
-            { components: [] },
-          ),
+          plain("前の声づくりを終了しました。もう一度始めてください。", {
+            components: [],
+          }),
         );
         await this.end(s, "cancelled");
         return;
@@ -288,7 +327,7 @@ export class VoiceDesigner {
         409,
       );
       check(!s.lock, "処理中です。少し待ってから操作してください", 409);
-      const modal = this.modal(s, action, arg);
+      const modal = this.modal(s, action);
       if (modal) {
         await i.showModal(modal);
         this.renew(s);
@@ -301,7 +340,7 @@ export class VoiceDesigner {
         // the fifteen minutes of the first one.
         s.last = i;
         s.notice = "";
-        this.act(s, action, arg, i);
+        await this.act(s, action, arg, i);
         s.version++;
         this.renew(s);
       } finally {
@@ -327,222 +366,200 @@ export class VoiceDesigner {
     }
   }
 
-  // The forms a button opens. null for a button that acts at once.
-  modal(s, action, arg) {
+  // The fields of 基本設定 and 詳細設定, as [key, label, options].
+  fields(s, form) {
     const d = s.draft;
-    const title = (text) => cut(text, 45);
+    const v = d.voice;
+    const { min, max } = speedRange(s.kind);
+    const caption = [
+      "caption",
+      CAPTION_LABELS[s.kind],
+      {
+        paragraph: true,
+        max: 1000,
+        value: v.caption,
+        placeholder: CAPTION_EXAMPLE,
+      },
+    ];
+    const sample = [
+      "sample",
+      "試聴するセリフ",
+      {
+        paragraph: true,
+        max: 500,
+        value: d.sample,
+        placeholder: "空欄なら既定のセリフ",
+      },
+    ];
+    const speed = [
+      "speed",
+      `話す速度（${min}〜${max}）`,
+      { required: true, max: 10, value: v.speed },
+    ];
+    if (form === "basic")
+      return s.kind === "v5"
+        ? [
+            caption,
+            [
+              "style",
+              STYLE_LABEL,
+              {
+                paragraph: true,
+                max: 200,
+                value: v.style,
+                placeholder: "空欄なら指定なし",
+              },
+            ],
+            sample,
+            speed,
+            ...(this.tuning().steps
+              ? [
+                  [
+                    "v5Steps",
+                    "生成ステップ数（空欄または1〜100）",
+                    {
+                      max: 3,
+                      value: v.v5Steps,
+                      placeholder: `空欄なら起動設定（${this.launchSteps(s)}）`,
+                    },
+                  ],
+                ]
+              : []),
+          ]
+        : [caption, ...(s.kind === "drama3" ? [] : [speed]), sample];
+    return [
+      ...(CFG_FIELDS[s.kind] ?? []).map(([key, label]) => [
+        key,
+        `${label}（空欄または0〜10）`,
+        { max: 10, value: v[key], placeholder: "空欄ならTTSの既定値" },
+      ]),
+      // v4 also offers the emotion boost, a choice of off and on.
+      ...(s.kind === "v4" ? [["emotionBoost", "感情ブースト", {}]] : []),
+    ];
+  }
+  launchSteps(s) {
+    return s.provider.steps ?? 40;
+  }
+  // The values a form was sent with, read by the fields it showed.
+  values(s, form, i) {
+    return Object.fromEntries(
+      this.fields(s, form).map(([key]) => [
+        key,
+        key === "emotionBoost"
+          ? i.fields.getStringSelectValues(key)[0]
+          : i.fields.getTextInputValue(key),
+      ]),
+    );
+  }
+
+  // The forms a button opens. null for a button that acts at once.
+  modal(s, action) {
+    const d = s.draft;
     const form = (save, heading, components) => ({
       custom_id: `dz:${s.id}:${s.version}:${save}`,
-      title: title(heading),
+      title: cut(heading, 45),
       components,
     });
     switch (action) {
       case "aiInput": {
-        check(this.ai, "AI声作りは無効です", 409);
-        check(!this.busy(s), "処理中です。お待ちください", 409);
-        const adjust = s.screen === "selected";
-        return form(
-          "aiSubmit",
-          adjust ? "AIに希望を伝える" : "AIにキャラを説明する",
-          [
-            input(
-              "request",
-              adjust ? "どう変えたいですか？" : "どんなキャラクターですか？",
-              {
-                paragraph: true,
-                required: true,
-                max: 1000,
-                value: s.lastAiInput,
-                placeholder: adjust
-                  ? "例：声をもう少し高くして"
-                  : "例：優しく勇敢な若い神官",
-              },
-            ),
-          ],
-        );
+        check(this.ai, "LLMの提案は使えません", 409);
+        this.idle(s);
+        const adjust = s.screen === "main";
+        return form("aiSubmit", adjust ? "LLM修正補助" : "LLM補助", [
+          input(
+            "request",
+            adjust ? "どう変えたいですか？" : "どんなキャラクターですか？",
+            {
+              paragraph: true,
+              required: true,
+              max: 1000,
+              value: s.lastAiInput,
+              placeholder: adjust
+                ? "例：声をもう少し高くして"
+                : "例：優しく勇敢な若い神官",
+            },
+          ),
+        ]);
       }
       case "typed":
-      case "editCaption":
+        this.idle(s);
         return form("captionSave", `${s.name}の声の説明`, [
-          tip,
-          input("caption", "声の説明", {
+          input("caption", CAPTION_LABELS[s.kind], {
             paragraph: true,
             required: true,
             max: 1000,
-            value: d.caption,
-            placeholder: "例：透明感のある少し高めの声。柔らかく、芯がある。",
-          }),
-        ]);
-      case "reshape":
-        // A description made from choices is chosen again; one typed is edited.
-        if (d.captionSource === "choices") return null;
-        check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
-        return form("reshapeSave", "声の説明を直して作り直す", [
-          tip,
-          input("caption", "声の説明（seedはそのまま）", {
-            paragraph: true,
-            required: true,
-            max: 1000,
-            value: d.selected?.caption ?? d.caption,
-          }),
-        ]);
-      case "editTrial":
-        return form("trialSave", "試聴条件を編集", [
-          tip,
-          input("sampleStyle", "試聴の話し方（空欄なら普段の話し方）", {
-            paragraph: true,
-            max: 200,
-            value: d.sampleStyle,
-          }),
-          input("sample", "試聴するセリフ（空欄なら既定）", {
-            paragraph: true,
-            max: 500,
-            value: d.sample,
-          }),
-        ]);
-      case "designAdvanced":
-        return form("designAdvancedSave", "詳細設定", [
-          input("seed", "候補Aのseed（空欄なら自動）", {
-            max: 19,
-            value: d.seed ?? "",
-            placeholder: "0〜9223372036854775807",
-          }),
-          ...(this.tuning().cfg
-            ? [
-                input("cfgScaleVoice", "声の説明CFG（空欄または0〜10）", {
-                  max: 10,
-                  value: d.cfgScaleVoice ?? "",
-                }),
-              ]
-            : []),
-        ]);
-      case "trialLine":
-        check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
-        return form("trialLineSave", "別のセリフで試す", [
-          input("text", "セリフ（演技の指定も書けます）", {
-            paragraph: true,
-            required: true,
-            max: 500,
-            value: d.trialText ?? "",
-          }),
-        ]);
-      case "styleFree":
-        check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
-        return form("styleSave", "普段の話し方を入力", [
-          input("style", "普段の話し方（発言全体の演技）", {
-            paragraph: true,
-            required: true,
-            max: 200,
-            value: d.settings.style ?? "",
+            value: d.voice.caption,
+            placeholder: CAPTION_EXAMPLE,
           }),
         ]);
       case "basic":
-        check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
-        return form("basicSave", "基本設定", [
-          input("name", "声の名前（空欄なら自動）", {
-            max: 200,
-            value: d.settings.name ?? "",
-          }),
-          input("style", "普段の話し方（空欄なら指定なし）", {
-            paragraph: true,
-            max: 200,
-            value: d.settings.style ?? "",
-          }),
-          input("speed", `話す速度（${V5_SPEED.min}〜${V5_SPEED.max}）`, {
-            required: true,
-            max: 10,
-            value: d.settings.speed,
-          }),
-          ...(this.tuning().steps
-            ? [
-                input("v5Steps", "生成ステップ数（空欄または1〜100）", {
-                  max: 3,
-                  value: d.settings.v5Steps ?? "",
-                  placeholder: `空欄なら起動設定（${this.launchSteps(s)}）`,
-                }),
-              ]
-            : []),
-        ]);
-      case "advanced":
-        check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
-        check(this.tuning().cfg, "このモデルでは、CFGは使いません", 409);
+        this.idle(s);
         return form(
-          "advancedSave",
-          "詳細設定（CFG）",
-          CFG_KEYS.map((key) =>
-            input(key, `${CFG_LABELS[key]}（空欄または0〜10）`, {
-              max: 10,
-              value: d.settings[key] ?? "",
-              placeholder: "空欄ならTTSの既定値",
-            }),
+          "basicSave",
+          "基本設定",
+          this.fields(s, "basic").map(([key, label, options]) =>
+            input(key, label, options),
           ),
         );
-      case "tryNormal":
-      case "tryActed":
-        check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
+      case "advanced":
+        this.idle(s);
+        check(this.hasAdvanced(s), "このモデルでは、詳細設定は使いません", 409);
         return form(
-          `${action}Save`,
-          action === "tryNormal" ? "通常の台詞で試す" : "演技タグ付きで試す",
-          [
-            input("text", "セリフ", {
-              paragraph: true,
-              required: true,
-              max: 500,
-              value:
-                action === "tryNormal"
-                  ? (s.normalLine ?? NORMAL_TRIAL_LINE)
-                  : (s.actedLine ?? ACTED_TRIAL_LINE),
-            }),
-          ],
+          "advancedSave",
+          "詳細設定",
+          this.fields(s, "advanced").map(([key, label, options]) =>
+            key === "emotionBoost"
+              ? {
+                  type: 18,
+                  label,
+                  description:
+                    "オンにすると演技や感情の指示が効きやすくなります。登録した声から少し離れることがあります。",
+                  component: {
+                    type: 3,
+                    custom_id: key,
+                    options: [
+                      { label: "オフ", value: "off", default: !d.voice[key] },
+                      { label: "オン", value: "on", default: !!d.voice[key] },
+                    ],
+                  },
+                }
+              : input(key, label, options),
+          ),
         );
+      case "trial":
+        this.idle(s);
+        check(s.kind === "v5" && d.preview, "声ができてから押してください");
+        return form("trialSave", "別のセリフ", [
+          input("text", "セリフ（演技タグも書けます）", {
+            paragraph: true,
+            required: true,
+            max: 500,
+            value: d.trial?.text,
+            placeholder: ACTED_TRIAL_LINE,
+          }),
+        ]);
       default:
         return null;
     }
   }
 
-  // What a button or a form does. Throws, changing nothing, for what cannot
-  // be done now.
-  act(s, action, arg, i) {
+  // What a button, a menu or a form does. Throws, changing nothing, for
+  // what cannot be done now.
+  async act(s, action, arg, i) {
     const d = s.draft;
     const field = (key) => i.fields.getTextInputValue(key);
-    const idle = () =>
-      check(!this.busy(s), "生成中です。できあがるまでお待ちください", 409);
-    const still = () =>
-      check(
-        !this.generating(s),
-        "候補を生成中です。「残りの生成を止める」か、できあがるのを待ってください",
-        409,
-      );
-    check(!s.aiRequest || action === "cancel", "AIが提案を作っています", 409);
+    if (action === "cancel") {
+      check(!s.registering, "登録中です。終わってから操作してください", 409);
+      void this.end(s, "cancelled");
+      return;
+    }
+    this.idle(s);
     switch (action) {
-      case "aiSubmit":
-        idle();
-        still();
-        this.askForProposal(s, field("request"));
-        return;
-      case "aiApply":
-        idle();
-        this.applyProposal(s);
-        return;
-      case "aiDiscard":
-        check(s.proposal, "AIの提案がありません", 409);
-        s.screen = s.proposal.screen;
-        s.proposal = null;
-        return;
-      case "cancel":
-        check(!s.registering, "登録中です。終わってから操作してください", 409);
-        void this.end(s, "cancelled");
-        return;
       case "captionSave":
-        d.setCaption(field("caption"), "typed");
-        s.screen = "confirm";
-        return;
-      case "keep":
-        check(d.caption, "声の説明を入力してください");
-        s.screen = "confirm";
-        return;
+        d.setCaption(field("caption"));
+        d.fresh();
+        return this.begin(s);
       case "choices":
-        s.flow = "new";
         s.pitch = d.choices.pitch;
         s.screen = "pitch";
         return;
@@ -556,228 +573,154 @@ export class VoiceDesigner {
         return;
       case "timbre":
         check(s.pitch, "声の高さを選んでください");
-        if (s.flow === "reshape") {
-          idle();
-          d.choose(s.pitch, arg);
-          this.regenerate(s, "reshape");
-        } else {
-          d.choose(s.pitch, arg);
-          s.screen = "confirm";
-        }
-        return;
+        d.choose(s.pitch, arg);
+        d.fresh();
+        return this.begin(s);
       case "back":
+      case "aiDiscard":
         s.screen =
           {
-            pitch: s.flow === "reshape" ? "adjust" : "start",
+            pitch: "describe",
             timbre: "pitch",
-            confirm: "start",
-            adjust: "selected",
-            style: "adjust",
-            settings: "selected",
+            refs: "main",
+            voices: "main",
+            aiProposal: "describe",
           }[s.screen] ?? s.screen;
+        s.proposal = null;
         return;
-      case "trialSave":
-        d.setTrialConditions({
-          sampleStyle: field("sampleStyle"),
-          sample: field("sample"),
-        });
+      case "aiSubmit":
+        this.askForProposal(s, field("request"));
         return;
-      case "designAdvancedSave":
-        d.setDesignAdvanced({
-          seed: field("seed"),
-          // A field the form leaves out keeps what it holds.
-          cfgScaleVoice: this.tuning().cfg
-            ? field("cfgScaleVoice")
-            : String(d.cfgScaleVoice ?? ""),
-        });
+      case "aiApply":
+        this.applyProposal(s);
         return;
-      case "gen": {
-        idle();
-        const count = Number(arg);
-        this.scheduler.stop(s.request);
-        const group = d.newGroup(count);
-        this.queue(s, group.candidates);
-        s.screen = "compare";
+      case "reroll":
+        check(s.screen === "main", "未対応の操作です");
+        d.reroll();
+        this.make(s);
         return;
-      }
-      case "pick":
-        idle();
-        d.select(arg);
-        // Choosing one stops the rest of the group.
-        this.scheduler.stop(s.request);
-        s.screen = "selected";
-        s.notice = `${d.selected.title}を選びました。まだ登録していません。`;
+      case "prev":
+        d.back();
+        s.notice = `候補${d.preview.number}に戻しました。`;
         return;
-      case "stopRest":
-        this.scheduler.stop(s.request);
-        s.notice = "残りの生成を止めました。";
-        return;
-      case "addOne":
-        idle();
-        still();
-        this.queue(s, [d.addCandidate()]);
-        return;
-      case "regroup":
-        idle();
-        still();
-        check(d.group, "候補がありません");
-        this.queue(
-          s,
-          d.newGroup(d.group.requested, { fresh: true }).candidates,
-        );
-        return;
-      case "conditions":
-        idle();
-        still();
-        s.screen = "confirm";
-        return;
-      case "prevGroup":
-        idle();
-        still();
-        d.swapGroups();
-        s.request = null;
-        return;
-      case "compare":
-        idle();
-        check(d.group, "候補がありません");
-        s.screen = "compare";
-        return;
-      case "adjust":
-        s.screen = "adjust";
-        return;
-      case "trialLineSave":
-        idle();
-        d.trialText = checkTrialLine(field("text"));
-        this.tryLine(s, d.trialText, "別のセリフ");
-        return;
-      case "act": {
-        idle();
-        const act = TRIAL_ACTS.find((a) => a.id === arg);
-        check(act, "未対応の演技です");
-        this.tryLine(s, actedLine(arg, d.trialBase()), act.label);
-        return;
-      }
-      case "undo":
-        idle();
-        d.undo();
-        s.notice = `前の状態（${d.selected.title}・話す速度 ${d.settings.speed}）に戻しました。`;
-        return;
-      case "settings":
-        idle();
-        check(d.selected, "声を選んでください");
-        s.screen = "settings";
-        return;
-      case "speed":
-        idle();
-        check(["up", "down", "reset"].includes(arg), "未対応の操作です");
-        if (d.setSpeed(arg))
-          this.tryLine(s, d.trialBase(), `話す速度 ${d.settings.speed}`);
-        return;
-      case "reshape":
-        // Reached only for a description made from choices.
-        idle();
-        s.flow = "reshape";
-        s.pitch = d.choices.pitch;
-        s.screen = "pitch";
-        return;
-      case "reshapeSave":
-        idle();
-        d.setCaption(field("caption"), "typed");
-        this.regenerate(s, "reshape");
-        return;
-      case "reseed":
-        idle();
-        this.regenerate(s, "reseed");
-        return;
-      case "style":
-        s.screen = "style";
-        return;
-      case "preset":
-      case "styleNone":
-      case "styleSave": {
-        idle();
-        const style =
-          action === "preset"
-            ? STYLE_PRESETS.find((p) => p.id === arg)?.style
-            : action === "styleSave"
-              ? field("style")
-              : "";
-        check(style !== undefined, "未対応の操作です");
-        if (d.setStyle(style))
-          this.tryLine(
-            s,
-            d.trialBase(),
-            d.settings.style ? "話し方" : "既定の話し方",
-          );
-        s.screen = "adjust";
-        return;
-      }
       case "basicSave":
-        idle();
-        if (
-          d.setBasic({
-            name: field("name"),
-            style: field("style"),
-            speed: field("speed"),
-            v5Steps: this.tuning().steps
-              ? field("v5Steps")
-              : String(d.settings.v5Steps ?? ""),
-          })
-        )
-          s.notice = "基本設定を変えました。「通常の台詞で試す」で聴けます。";
-        return;
-      case "advancedSave":
-        idle();
-        if (
-          d.setAdvanced(Object.fromEntries(CFG_KEYS.map((k) => [k, field(k)])))
-        )
-          s.notice = "詳細設定を変えました。「通常の台詞で試す」で聴けます。";
-        return;
-      case "tryNormalSave":
-      case "tryActedSave": {
-        idle();
-        const text = checkTrialLine(field("text"));
-        if (action === "tryNormalSave") s.normalLine = text;
-        else s.actedLine = text;
-        this.tryLine(
-          s,
-          text,
-          action === "tryNormalSave" ? "通常の台詞" : "演技タグ付き",
-        );
+      case "advancedSave": {
+        const form = action.slice(0, -4);
+        const values = this.values(s, form, i);
+        const changed =
+          form === "basic" ? d.setBasic(values) : d.setAdvanced(values);
+        if (changed || d.failed || !d.preview) this.make(s);
+        else s.notice = "設定は変わっていません。";
         return;
       }
+      case "trialSave":
+        check(s.kind === "v5" && d.preview, "声ができてから押してください");
+        this.tryLine(s, checkTrialLine(field("text")));
+        return;
+      case "refs":
+      case "voices":
+        s.list =
+          action === "refs" ? await this.referenceList(s) : this.voiceList(s);
+        s.page = 0;
+        s.screen = action;
+        return;
+      case "page":
+        check(["refs", "voices"].includes(s.screen), "未対応の操作です");
+        s.page = Number(arg) || 0;
+        return;
+      case "pick": {
+        check(["refs", "voices"].includes(s.screen), "未対応の操作です");
+        const item = s.list?.[Number(i.values?.[0])];
+        check(item, "声が見つかりません");
+        if (s.screen === "refs") d.useReference(item.value);
+        else {
+          const profile = this.store.config.voiceProfiles.find(
+            (v) => v.id === item.value,
+          );
+          check(profile, "声が見つかりません");
+          d.useVoice(profile);
+        }
+        s.screen = "main";
+        this.make(s);
+        return;
+      }
+      case "retry":
+        check(d.failed || !d.preview, "声はできています", 409);
+        this.make(s);
+        return;
       case "register":
-        idle();
-        still();
         this.register(s);
         return;
       default:
         check(false, "未対応の操作です");
     }
   }
+  // 説明を決める ends in the design's screen, making the first preview.
+  begin(s) {
+    s.screen = "main";
+    this.make(s);
+  }
+
+  // The voice's references, for 参照音声から選択. v5 hears only voices it
+  // can read as a reference.
+  async referenceList(s) {
+    try {
+      const voices = await this.engine.references.list(
+        s.provider,
+        s.controller.signal,
+      );
+      return voices
+        .filter(
+          (v) => s.kind !== "v5" || (hasReferenceVoice(v.id) && !v.no_ref),
+        )
+        .map((v) => ({ label: v.id, value: v.id }));
+    } catch {
+      this.log("参照音声の一覧を取得できませんでした");
+      return [];
+    }
+  }
+  // The other characters' voices, by name, for キャラの声から選択. v5 hears
+  // only those with a reference.
+  voiceList(s) {
+    const profiles = this.store.config.voiceProfiles;
+    return this.store.config.characters
+      .filter((c) => c.enabled && c.id !== s.characterId)
+      .flatMap((c) => {
+        const voice = profiles.find((v) => v.id === c.voiceProfileId);
+        return voice && (s.kind !== "v5" || hasReferenceVoice(voice.voiceId))
+          ? [
+              {
+                label: c.displayName,
+                value: voice.id,
+                description: voice.caption,
+              },
+            ]
+          : [];
+      })
+      .sort((a, b) => collator.compare(a.label, b.label));
+  }
 
   askForProposal(s, request) {
-    check(this.ai, "AI声作りは無効です", 409);
+    check(this.ai, "LLMの提案は使えません", 409);
     request = String(request ?? "").trim();
     check(
       request && [...request].length <= 1000,
       "希望は1〜1000文字で入力してください",
     );
     const d = s.draft;
-    const mode = s.screen === "selected" ? "adjust" : "design";
-    const screen = s.screen;
+    const mode = s.screen === "main" ? "adjust" : "design";
     // A design is not given the default line: Gemma kept it as the line it
     // proposes, and its casual wording leans the voice to a boy's.
     const sample =
       mode === "adjust"
-        ? d.trialBase()
-        : d.sample === IRODORI_V5_VOICE_CONFIRMATION
+        ? (d.trial?.text ?? d.preview?.line ?? d.line())
+        : d.sample === d.defaultSample
           ? undefined
           : d.sample;
     const current = {
-      caption: mode === "adjust" ? d.selected.caption : d.caption,
-      style: d.settings.style ?? "",
-      speed: d.settings.speed,
+      caption: d.voice.caption,
+      style: d.voice.style ?? "",
+      speed: d.voice.speed,
       ...(sample === undefined ? {} : { sample }),
     };
     s.lastAiInput = request;
@@ -792,29 +735,28 @@ export class VoiceDesigner {
       .then(
         (changes) => {
           if (s.ended) return;
-          // An adjustment applies at once and "前に戻す" takes it back. A
+          s.aiRequest = false;
+          // An adjustment applies at once and 前の候補 takes it back. A
           // design is shown first: it replaces a description the user may
-          // have written, and nothing takes that back.
+          // have written.
           if (mode === "adjust") this.applyAdjustment(s, changes);
           else {
-            s.proposal = { mode, changes, screen };
+            s.proposal = changes;
             s.screen = "aiProposal";
           }
         },
         (error) => {
           if (s.ended) return;
-          // From here on 調整する is offered beside 希望を伝える.
-          s.aiFailed = true;
           // Live lines kept the LLM busy: that, rather than a failure, is
           // what the user is told.
           const reason =
             error instanceof LlmBusyError
               ? `${error.message}。`
-              : "AIの提案を取得できませんでした。";
+              : "LLMの提案を取得できませんでした。";
           s.notice =
             mode === "adjust"
-              ? `${reason}「希望を伝える」で再試行するか、「調整する」から操作してください。`
-              : `${reason}もう一度頼むか、AIを使わずに続けてください。`;
+              ? `${reason}［LLM修正補助］でもう一度頼むか、ほかのボタンで変えてください。`
+              : `${reason}もう一度頼むか、LLMを使わずに続けてください。`;
         },
       )
       .finally(() => {
@@ -824,206 +766,174 @@ export class VoiceDesigner {
         return this.publish(s);
       });
   }
-
+  // ［この条件で進む］: the description, the way of speaking, the line and
+  // the speed the LLM proposed, and the first preview made from them.
   applyProposal(s) {
-    const proposal = s.proposal;
-    check(proposal, "AIの提案がありません", 409);
-    const { mode, changes, screen } = proposal;
-    s.screen = screen;
-    s.proposal = null;
-    if (mode !== "design") return this.applyAdjustment(s, changes);
+    const changes = s.proposal;
+    check(changes, "LLMの提案がありません", 409);
     const d = s.draft;
-    d.setCaption(changes.caption, "typed");
-    d.setTrialConditions({
-      sample: changes.sample ?? d.sample,
-      sampleStyle: changes.sampleStyle ?? d.sampleStyle,
-    });
-    d.changeSettings({
-      ...d.settings,
+    d.setBasic({
+      caption: changes.caption,
       ...(changes.style ? { style: changes.style } : {}),
-      ...(changes.speed === undefined ? {} : { speed: changes.speed }),
+      ...(changes.sample ? { sample: changes.sample } : {}),
+      ...(changes.speed === undefined ? {} : { speed: String(changes.speed) }),
     });
-    s.screen = "confirm";
+    d.fresh();
+    s.proposal = null;
+    this.begin(s);
   }
-
-  // What the AI proposed for the chosen voice, applied and heard at once.
-  // The screen shows the description, speed and style as they are now, the
-  // trial says what changed, and "前に戻す" takes it back.
+  // What the LLM was asked to change in the voice heard, applied and heard
+  // at once, as the buttons it stands for would. It never registers: the
+  // LLM may have read the wish wrong.
   applyAdjustment(s, changes) {
     const d = s.draft;
     const note = changes.explanation
-      ? `AI：${safe(changes.explanation, 180)}`
+      ? `LLM：${safe(changes.explanation, 180)}`
       : undefined;
     const tell = (text) => {
       s.notice = [...(note ? [note] : []), text].join("\n");
     };
-    const reading = {
-      ...(changes.style ? { style: changes.style } : {}),
-      ...(changes.speed === undefined ? {} : { speed: changes.speed }),
-    };
-    const changed = [
-      ...(changes.caption ? ["声の説明"] : []),
-      ...(changes.style ? ["普段の話し方"] : []),
-      ...(changes.speed === undefined ? [] : [`話す速度 ${changes.speed}`]),
-    ];
-    const label = changed.length
-      ? `AIの提案（${changed.join("・")}）`
-      : "AIの提案";
-    s.screen = "selected";
-    if (changes.action === "reseed") {
-      this.regenerate(s, "reseed", { note });
-      return tell("同じ条件で、別の声を作っています…");
+    try {
+      if (changes.action === "reseed") {
+        d.reroll();
+        this.make(s, { note });
+        return tell("別の候補を作っています…");
+      }
+      if (changes.action === "undo") {
+        if (!d.canGoBack()) return tell("戻せる候補はありません。");
+        d.back();
+        return tell(`候補${d.preview.number}に戻しました。`);
+      }
+      if (changes.action === "finish")
+        return tell("この声でよければ、［決定］で登録します。");
+      if (changes.action !== "update")
+        return tell("どこを変えたいか、もう一度伝えてください。");
+      const fields = {
+        ...(changes.caption ? { caption: changes.caption } : {}),
+        ...(changes.style ? { style: changes.style } : {}),
+        ...(changes.speed === undefined
+          ? {}
+          : { speed: String(changes.speed) }),
+      };
+      const trial = changes.trialText;
+      if (Object.keys(fields).length && d.setBasic(fields)) {
+        const changed = [
+          ...(fields.caption ? ["声の説明"] : []),
+          ...(fields.style ? ["話し方"] : []),
+          ...(fields.speed ? [`話す速度 ${fields.speed}`] : []),
+        ];
+        this.make(s, {
+          note,
+          after:
+            trial && s.kind === "v5"
+              ? () => this.tryLine(s, checkTrialLine(trial), { note })
+              : undefined,
+        });
+        return tell(`${changed.join("・")}を変えて、作り直しています…`);
+      }
+      if (trial && s.kind === "v5" && d.preview) {
+        this.tryLine(s, checkTrialLine(trial), { note });
+        return tell("試聴を作っています…");
+      }
+      tell("どこを変えたいか、もう一度伝えてください。");
+    } catch (error) {
+      tell(error?.status ? error.message : "LLMの提案を反映できませんでした。");
     }
-    if (changes.action === "undo") {
-      if (!d.history.length) return tell("戻せる変更はありません。");
-      d.undo();
-      return tell("前の声と読み上げ設定に戻しました。");
-    }
-    if (changes.action === "finish") {
-      s.screen = "settings";
-      return tell("読み上げ設定を確かめて、登録してください。");
-    }
-    if (changes.action !== "update")
-      return tell("どこを変えたいか、もう一度伝えてください。");
-    if (changes.caption) {
-      this.regenerate(s, "reshape", {
-        caption: changes.caption,
-        reading,
-        trial: changes.trialText,
-        label,
-        note,
-      });
-      return tell(
-        `声の説明を「${safe(changes.caption, 200)}」に変えて、同じseedで作り直しています…`,
-      );
-    }
-    const settingsChanged = d.changeSettings({ ...d.settings, ...reading });
-    if (changes.trialText || settingsChanged)
-      this.tryLine(s, changes.trialText ?? d.trialBase(), label, { note });
-    tell(
-      settingsChanged
-        ? `${changed.join("・")}を変えました。試聴を作っています…`
-        : "試聴を作っています…",
-    );
   }
 
-  launchSteps(s) {
-    return s.provider.steps ?? 40;
-  }
-  queue(s, candidates) {
-    for (const c of candidates) c.file = `${c.label}.wav`;
-    s.request = this.scheduler.add({
-      session: s,
-      candidates,
-      signal: s.controller.signal,
-      onChange: () => this.progress(s),
-    });
-  }
-  progress(s) {
-    if (!s.ended) void this.publish(s);
-  }
-  // A candidate is made from its description, through Engine's queue as a
-  // preview: live lines go first.
-  makeCandidate(s, candidate, { signal, onStart }) {
-    return this.engine.preview(
-      candidate.sample,
-      s.draft.candidateVoice(candidate),
-      {
-        registrationId: `designer-${s.id}`,
-        fixedSeed: true,
-        provider: s.provider,
-        signal,
-        onStart,
-      },
-    );
-  }
-  // The chosen voice made again, from its description as it is now with its
-  // seed, or from what it was made from with another seed. It takes its turn
-  // with everyone's candidates.
-  regenerate(s, kind, { caption, reading, trial, label, note } = {}) {
-    const candidate = s.draft.derive(kind, caption);
-    candidate.file = `${candidate.label}-${candidate.title.slice(2)}.wav`;
-    s.screen = "selected";
-    s.notice =
-      kind === "reseed"
-        ? "同じ条件で、別の声を作っています…"
-        : "声の説明を変えて、同じseedで作り直しています…";
-    s.regen = this.scheduler.add({
-      session: s,
-      candidates: [candidate],
-      signal: s.controller.signal,
-      onChange: (request) => {
-        if (s.ended) return;
-        if (!request.active && !request.handled) {
-          request.handled = true;
-          if (candidate.status === "done") {
-            s.draft.adopt(candidate);
-            if (caption) s.draft.setCaption(caption, "typed");
-            if (reading) s.draft.settings = { ...s.draft.settings, ...reading };
-            if (trial || (reading && Object.keys(reading).length))
-              this.tryLine(
-                s,
-                trial ?? s.draft.trialBase(),
-                label ?? "AIの提案",
-                {
-                  note,
-                },
-              );
-            s.notice = [
-              ...(note ? [note] : []),
-              `${candidate.title}ができました。「前に戻す」で元の声に戻せます。`,
-            ].join("\n");
-          } else if (candidate.status === "failed")
-            s.notice = `声を作り直せませんでした（${safe(candidate.error, 100)}）。元の声のままです。`;
-        }
-        void this.publish(s);
-      },
-    });
-  }
-  // A line heard with the chosen candidate as its reference and the reading
-  // settings, as a line in the game: the candidate itself stays as it is.
-  tryLine(s, text, label, { note } = {}) {
+  // The preview made again from the voice as it is now, through Engine's
+  // queue: live lines go first. after runs once it is made.
+  make(s, { note, after } = {}) {
     const d = s.draft;
-    const voice = d.trialVoice();
-    const reference = d.selected.wav;
-    const controller = new AbortController();
-    const run = { label, text, controller, started: false };
-    s.trialRun = run;
-    d.trial = null;
+    d.ready();
+    const line = d.line();
+    const voice = d.previewVoice();
+    const job = { kind: "make", controller: new AbortController() };
+    s.job = job;
+    d.failed = false;
     Promise.resolve()
       .then(() =>
-        this.engine.preview(text, voice, {
+        this.engine.preview(line, voice, {
           registrationId: `designer-${s.id}`,
-          fixedSeed: true,
-          candidateWav: reference,
+          fixedSeed: s.kind === "v5",
           provider: s.provider,
-          signal: AbortSignal.any([s.controller.signal, controller.signal]),
+          signal: AbortSignal.any([s.controller.signal, job.controller.signal]),
           onStart: () => {
-            run.started = true;
+            job.started = true;
             if (!s.ended) void this.publish(s);
           },
         }),
       )
       .then(
         (wav) => {
-          if (s.trialRun !== run || s.ended) return;
-          d.trial = { id: randomBytes(4).toString("hex"), label, text, wav };
+          if (s.job !== job || s.ended) return;
+          s.job = null;
+          d.adopt(wav, line);
           s.notice = [
             ...(note ? [note] : []),
-            `「${label}」を試聴できます（trial.wav）。登録する声は${d.selected.title}のままです。`,
+            `候補${d.preview.number}ができました。気に入ったら［決定］で登録します。`,
+          ].join("\n");
+          try {
+            after?.();
+          } catch {
+            /* the line tried after it is let go */
+          }
+        },
+        (error) => {
+          if (s.job !== job || s.ended) return;
+          s.job = null;
+          d.failed = true;
+          s.notice = `声を作れませんでした（${safe(error?.message, 100)}）。［再度生成］で、今の設定のまま作り直せます。`;
+        },
+      )
+      .finally(() => {
+        if (s.job === job) s.job = null;
+        if (!s.ended) void this.publish(s);
+      });
+  }
+  // 別のセリフ: a line read with the preview's voice, as a line in the game
+  // would be. The preview itself, and so the voice registered, stays.
+  tryLine(s, text, { note } = {}) {
+    const d = s.draft;
+    const p = d.preview;
+    const job = { kind: "trial", controller: new AbortController() };
+    s.job = job;
+    d.trial = null;
+    Promise.resolve()
+      .then(() =>
+        this.engine.preview(text, d.previewVoice(p.voice), {
+          registrationId: `designer-${s.id}`,
+          fixedSeed: true,
+          // A preview made from its description is its own reference.
+          candidateWav: d.usesReference(p.voice) ? undefined : p.wav,
+          provider: s.provider,
+          signal: AbortSignal.any([s.controller.signal, job.controller.signal]),
+          onStart: () => {
+            job.started = true;
+            if (!s.ended) void this.publish(s);
+          },
+        }),
+      )
+      .then(
+        (wav) => {
+          if (s.job !== job || s.ended || d.preview !== p) return;
+          d.trial = { id: randomBytes(4).toString("hex"), text, wav };
+          s.notice = [
+            ...(note ? [note] : []),
+            `別のセリフを試聴できます（trial.wav）。登録する声は候補${p.number}のままです。`,
           ].join("\n");
         },
         (error) => {
-          if (s.trialRun !== run || s.ended) return;
+          if (s.job !== job || s.ended) return;
           s.notice = `試聴音声を作れませんでした（${safe(error?.message, 100)}）。`;
         },
       )
       .finally(() => {
-        if (s.trialRun === run) s.trialRun = null;
+        if (s.job === job) s.job = null;
         if (!s.ended) void this.publish(s);
       });
   }
-  // The chosen WAV and the settings go to the registration /bridge voice
+  // The preview's WAV and settings go to the registration a chat command
   // uses: nothing is generated again, and a failure leaves the voice the
   // character had.
   register(s) {
@@ -1033,7 +943,14 @@ export class VoiceDesigner {
     );
     check(character?.enabled, "キャラが見つかりません", 404);
     const base = d.registration();
-    const wav = d.selected.wav;
+    // A voice saved for MeanFlow takes its 4 steps and no CFG.
+    const fixed = this.fixedSteps(s);
+    if (fixed !== null) {
+      base.steps = fixed;
+      for (const key of ["cfgScaleText", "cfgScaleCaption", "cfgScaleSpeaker"])
+        delete base[key];
+    }
+    const wav = d.preview.wav;
     const { orderId, done } = this.engine.chatVoices.design(
       character,
       {
@@ -1043,8 +960,9 @@ export class VoiceDesigner {
           return wav;
         },
       },
-      { base, mode: "reference", reservation: s.id },
+      { base, reservation: s.id },
     );
+    // The design tells its owner, and the message it was started from.
     this.discord.quietJobs?.add(orderId);
     s.registering = orderId;
     s.notice = "";
@@ -1054,34 +972,27 @@ export class VoiceDesigner {
         s.registering = false;
         const job = this.store.voiceCommands.get(orderId);
         if (s.ended) return;
-        if (job?.status === "completed") {
-          s.registeredVoice = this.store.config.voiceProfiles.find(
-            (v) =>
-              v.id ===
-              this.store.config.characters.find((c) => c.id === s.characterId)
-                ?.voiceProfileId,
-          );
-          void this.end(s, "registered");
-        } else {
-          s.notice = `登録できませんでした：${safe(this.explain(String(job?.reason ?? "")), 300)} 声は前のままです。もう一度「この声と設定を登録」を押せます。`;
+        if (job?.status === "completed") void this.end(s, "registered");
+        else {
+          s.notice = `登録できませんでした：${safe(this.explain(String(job?.reason ?? "")), 300)} 声は前のままです。もう一度［決定］を押せます。`;
           void this.publish(s);
         }
       });
   }
 
-  // Ends a design and lets go of what it holds: candidates waiting or being
-  // made, trials, the WAVs, the name and its place among the designs.
+  // Ends a design and lets go of what it holds: the preview being made, the
+  // WAVs, the name and its place among the designs.
   end(s, reason, show = true) {
     if (s.ended) return Promise.resolve();
     s.ended = reason;
-    this.scheduler.stop(s.request);
-    this.scheduler.stop(s.regen);
     s.controller.abort(new Error("声づくりを終了しました"));
     this.clearTimer(s.timer);
     this.sessions.delete(s.id);
     this.engine.chatVoices.release(s.characterId, s.id);
+    s.job = null;
     s.draft = null;
-    return show ? this.publish(s) : Promise.resolve();
+    const told = this.tellOrigin(s, reason);
+    return show ? Promise.all([this.publish(s), told]) : told;
   }
   endAll(reason) {
     return Promise.all(
@@ -1090,9 +1001,27 @@ export class VoiceDesigner {
   }
   close() {
     this.closed = true;
-    const ended = this.endAll("closed");
-    this.scheduler.close();
-    return ended;
+    return this.endAll("closed");
+  }
+  // The message under a chat line, seen by everyone, says who is making the
+  // voice and how it ended; the sounds stay with the one making it.
+  async tellOrigin(s, state) {
+    const message = s.origin?.message;
+    if (!message || s.toldOrigin === "ended") return;
+    if (state !== "busy" && !s.toldOrigin) return;
+    const name = safe(s.name, 100);
+    const content =
+      state === "busy"
+        ? `**${safe(s.origin.by, 50) || "誰か"}** さんが **${name}** の声づくり中です。`
+        : state === "registered"
+          ? `**${name}** の声を登録しました。\n${tryActing(name)}`
+          : `**${name}** の声づくりをやめました。声は${s.remake ? "前のまま" : "登録していません"}です。`;
+    s.toldOrigin = state === "busy" ? "busy" : "ended";
+    try {
+      await message.edit(plain(content, { components: [] }));
+    } catch {
+      this.log("声づくりのメッセージを書き換えられませんでした");
+    }
   }
 
   // Edits are sent one at a time and drawn when sent, so the last state is
@@ -1119,25 +1048,25 @@ export class VoiceDesigner {
     }
   }
 
-  // The sounds a screen offers, each named as the screen names it.
+  // The sounds of the design's screen and its lists: the preview and the
+  // line last tried with it.
   sounds(s) {
     const d = s.draft;
-    if (!d) return [];
-    if (s.screen === "compare")
-      return (d.group?.candidates ?? [])
-        .filter((c) => c.status === "done" && c.wav)
-        .map((c) => ({ key: c.id, name: c.file, wav: c.wav }));
-    if (
-      ["selected", "adjust", "style", "settings"].includes(s.screen) &&
-      d.selected
-    )
-      return [
-        { key: d.selected.id, name: d.selected.file, wav: d.selected.wav },
-        ...(d.trial
-          ? [{ key: d.trial.id, name: "trial.wav", wav: d.trial.wav }]
-          : []),
-      ];
-    return [];
+    if (!d || !["main", "refs", "voices"].includes(s.screen)) return [];
+    return [
+      ...(d.preview
+        ? [
+            {
+              key: d.preview.id,
+              name: `preview-${d.preview.number}.wav`,
+              wav: d.preview.wav,
+            },
+          ]
+        : []),
+      ...(d.trial
+        ? [{ key: d.trial.id, name: "trial.wav", wav: d.trial.wav }]
+        : []),
+    ];
   }
   async uploads(sounds) {
     const total = sounds.reduce((sum, x) => sum + x.wav.length, 0);
@@ -1169,12 +1098,12 @@ export class VoiceDesigner {
   }
   ending(s) {
     const name = safe(s.name, 100);
-    const voice = s.registeredVoice;
+    const kept = `声は${s.remake ? "前のまま" : "登録していません"}です。`;
     const content = {
-      registered: `**${name}** の声を登録しました。${voice ? `（声の名前：${safe(voice.name, 80)}・話す速度 ${voice.speed}）` : ""}\nVTTで **${name}** として発言すると、この声で読み上げます。試しに \`（喜び）こんにちは！\` のように、感情を付けて発言してみてください。`,
-      cancelled: `**${name}** の声づくりをやめました。声は${s.remake ? "前のまま" : "登録していません"}です。`,
-      expired: `最後の操作から${Math.round(this.ttlMs / 60000)}分たったので、**${name}** の声づくりを終了しました。声は${s.remake ? "前のまま" : "登録していません"}です。もう一度 \`/bridge design\` で始められます。`,
-      reconnect: `Discord Botが接続し直したため、**${name}** の声づくりを終了しました。声は${s.remake ? "前のまま" : "登録していません"}です。`,
+      registered: `**${name}** の声を登録しました。\nVTTで **${name}** として発言すると、この声で読み上げます。${tryActing(name)}`,
+      cancelled: `**${name}** の声づくりをやめました。${kept}`,
+      expired: `最後の操作から${Math.round(this.ttlMs / 60000)}分たったので、**${name}** の声づくりを終了しました。${kept}もう一度 \`/bridge voice\` で始められます。`,
+      reconnect: `Discord Botが接続し直したため、**${name}** の声づくりを終了しました。${kept}`,
       closed: `Bridge Miniを終了するため、**${name}** の声づくりを終了しました。`,
       failed: `**${name}** の声づくりを終了しました。`,
     }[s.ended];
@@ -1184,78 +1113,31 @@ export class VoiceDesigner {
   screen(s) {
     const d = s.draft;
     const name = safe(s.name, 100);
-    const verb = s.remake ? "作り直す" : "作る";
     const id = (action, arg) =>
       `dz:${s.id}:${s.version}:${action}${arg === undefined ? "" : `:${arg}`}`;
     const busy = this.busy(s);
-    const generating = this.generating(s);
     const cancel = button(id("cancel"), "取消", {
       style: 4,
       disabled: !!s.registering,
     });
-    const style = d.settings.style
-      ? safe(d.settings.style, 100)
-      : "既定（指定なし）";
+    const tip = s.kind === "v5" ? ["", VOICE_DESIGN_TIP] : [];
     const lines = [];
     let rows = [];
     switch (s.screen) {
-      case "aiProposal": {
-        const { mode, changes } = s.proposal;
-        const labels = {
-          caption: "声の説明",
-          style: "普段の話し方",
-          sample: "試聴台詞",
-          sampleStyle: "試聴時の演技",
-          speed: "話す速度",
-          trialText: "今回だけの試聴台詞",
-        };
-        const actions = {
-          reseed: "同じ条件で別の声を作る",
-          undo: "前の声と設定に戻す",
-          finish: "読み上げ設定の確認へ進む",
-        };
-        const fields = Object.entries(labels).filter(
-          ([key]) => changes[key] !== undefined,
-        );
-        lines.push("**AIの提案**", safe(changes.explanation));
-        if (changes.caption && mode === "adjust")
-          lines.push(`変更前の声の説明：${safe(d.selected.caption, 240)}`);
-        for (const [key, label] of fields)
-          lines.push(`${label}：${safe(changes[key], 240)}`);
-        if (actions[changes.action]) lines.push(actions[changes.action]);
-        rows = [
-          row(
-            ...(fields.length || actions[changes.action]
-              ? [
-                  button(
-                    id("aiApply"),
-                    mode === "design" ? "この条件で進む" : "提案を反映",
-                    { style: 1 },
-                  ),
-                ]
-              : []),
-            button(id("aiDiscard"), "戻る"),
-            cancel,
-          ),
-        ];
-        break;
-      }
-      case "start":
+      case "describe":
         lines.push(
-          `**${name}の声を${verb}**`,
-          `${name}はどんな声ですか？`,
-          "例：透明感のある少し高めの声。柔らかく、芯がある。",
-          ...(d.caption ? [`今の説明：${safe(d.caption)}`] : []),
+          `**${name}の声を${s.remake ? "新しく作る" : "作る"}**`,
+          `${name}はどんな声ですか？ 決めると、すぐ1案を作ります。`,
+          CAPTION_EXAMPLE,
+          ...(d.voice.caption ? [`今の説明：${safe(d.voice.caption)}`] : []),
+          ...tip,
         );
         rows = [
           row(
             button(id("typed"), "声の説明を入力", { style: 1, disabled: busy }),
             button(id("choices"), "選択肢から作る", { disabled: busy }),
             ...(this.ai
-              ? [button(id("aiInput"), "AIにキャラを説明", { disabled: busy })]
-              : []),
-            ...(d.caption
-              ? [button(id("keep"), "この説明で次へ", { disabled: busy })]
+              ? [button(id("aiInput"), "LLM補助", { disabled: busy })]
               : []),
             cancel,
           ),
@@ -1263,7 +1145,7 @@ export class VoiceDesigner {
         break;
       case "pitch":
         lines.push(
-          `**${name}の声を${verb}** — 選択肢から作る（1/2）`,
+          `**${name}の声** — 選択肢から作る（1/2）`,
           "声の高さを選んでください。",
         );
         rows = [
@@ -1279,9 +1161,9 @@ export class VoiceDesigner {
         break;
       case "timbre":
         lines.push(
-          `**${name}の声を${verb}** — 選択肢から作る（2/2）`,
+          `**${name}の声** — 選択肢から作る（2/2）`,
           `声の高さ：${VOICE_PITCHES.find((p) => p.id === s.pitch)?.label}`,
-          "響きを選んでください。",
+          "響きを選んでください。選ぶと、すぐ1案を作ります。",
         );
         rows = [
           row(
@@ -1295,278 +1177,97 @@ export class VoiceDesigner {
           row(button(id("back"), "戻る"), cancel),
         ];
         break;
-      case "confirm":
-        lines.push(
-          `**${name}の声を${verb}** — 生成前の確認`,
-          `声の説明：${safe(d.caption)}`,
-          `普段の話し方：${style}`,
-          `試聴の話し方：${d.sampleStyle ? safe(d.sampleStyle, 100) : "なし（普段の話し方）"}`,
-          `試聴台詞：${safe(d.sample, 200)}`,
-          ...(d.seed || (this.tuning().cfg && d.cfgScaleVoice !== null)
-            ? [
-                `詳細設定：候補Aのseed ${d.seed ?? "自動"}${this.tuning().cfg ? `／声の説明CFG ${d.cfgScaleVoice ?? "既定"}` : ""}`,
-              ]
-            : []),
-          "",
-          "候補は、声の説明・試聴台詞・話し方・速度をそろえ、seedだけを変えて作ります。",
-          "待ち時間を含めて約60秒を目安に、完成した分から試聴できます。時間がかかる場合は1案で終了します。",
-        );
+      case "aiProposal": {
+        const changes = s.proposal;
+        const labels = {
+          caption: "声の説明",
+          style: "話し方",
+          sample: "試聴するセリフ",
+          speed: "話す速度",
+        };
+        lines.push("**LLM の提案**", safe(changes.explanation));
+        for (const [key, label] of Object.entries(labels))
+          if (changes[key] !== undefined)
+            lines.push(`${label}：${safe(changes[key], 240)}`);
         rows = [
           row(
-            button(id("gen", 2), "2案を生成（標準）", {
+            button(id("aiApply"), "この条件で進む", {
               style: 1,
               disabled: busy,
             }),
-            button(id("gen", 1), "1案だけ", { disabled: busy }),
-            button(id("gen", 3), "最大3案", { disabled: busy }),
-            ...(this.ai
+            button(id("aiDiscard"), "戻る"),
+            cancel,
+          ),
+        ];
+        break;
+      }
+      case "refs":
+      case "voices": {
+        const list = s.list ?? [];
+        const pages = Math.max(1, Math.ceil(list.length / LIST_SIZE));
+        const page = Math.min(Math.max(0, s.page ?? 0), pages - 1);
+        const items = list.slice(page * LIST_SIZE, (page + 1) * LIST_SIZE);
+        lines.push(
+          `**${name}の声づくり** — ${s.screen === "refs" ? "参照音声から選択" : "キャラの声から選択"}${pages > 1 ? `（${page + 1}/${pages}ページ）` : ""}`,
+          items.length
+            ? s.screen === "refs"
+              ? "選ぶと、その参照音声でプレビューを作ります。"
+              : "選ぶと、そのキャラの設定と参照音声でプレビューを作ります。"
+            : "選べる声がありません。",
+        );
+        rows = [
+          ...(items.length
+            ? [
+                row({
+                  type: 3,
+                  custom_id: id("pick"),
+                  placeholder: "選んでください",
+                  options: items.map((item, n) => ({
+                    label: cut(oneLine(item.label), 100) || "声",
+                    value: String(page * LIST_SIZE + n),
+                    ...(oneLine(item.description)
+                      ? { description: cut(oneLine(item.description), 50) }
+                      : {}),
+                  })),
+                }),
+              ]
+            : []),
+          row(
+            ...(pages > 1
               ? [
-                  button(id("aiInput"), "AIに条件の修正を頼む", {
-                    disabled: busy,
+                  button(id("page", page - 1), "前へ", {
+                    disabled: page === 0,
+                  }),
+                  button(id("page", page + 1), "次へ", {
+                    disabled: page === pages - 1,
                   }),
                 ]
               : []),
-          ),
-          row(
-            button(id("editCaption"), "声の説明を編集"),
-            button(id("editTrial"), "試聴条件を編集"),
-            button(id("designAdvanced"), "詳細設定"),
             button(id("back"), "戻る"),
             cancel,
           ),
         ];
         break;
-      case "compare": {
-        const group = d.group;
-        const done = group.candidates.filter((c) => c.status === "done").length;
-        const total = group.candidates.length;
-        lines.push(
-          generating
-            ? `**${name}の声を比較中**（${done} / ${total} 完了）`
-            : `**${name}の声の候補**（${done} / ${total} 完了）`,
-          `声の説明：${safe(group.candidates[0].caption, 200)}`,
-          ...group.candidates.map(
-            (c) =>
-              `${c.title}：${
-                c.status === "done"
-                  ? `▶ 添付の ${c.file}`
-                  : c.status === "failed"
-                    ? `生成できませんでした（${safe(c.error, 80)}）`
-                    : STATUS[c.status]
-              }`,
-          ),
-        );
-        if (s.request?.skipped && !generating)
-          lines.push(
-            `${
-              done
-                ? `候補${group.candidates
-                    .filter((c) => c.status === "done")
-                    .map((c) => c.label)
-                    .join("・")}が完成しました。`
-                : ""
-            }次の候補は時間の目安を超えそうなので、今回は${done}案で終了しました。`,
-          );
-        lines.push(
-          generating
-            ? "完成した候補から選べます。選ぶと、残りの生成を止めます。"
-            : "聴き比べて、使う候補を選んでください。選んでも、まだ登録しません。",
-        );
-        rows = [
-          row(
-            ...group.candidates.map((c) =>
-              button(id("pick", c.label), `${c.label}を選択`, {
-                style: 1,
-                disabled: c.status !== "done" || busy,
-              }),
-            ),
-          ),
-          row(
-            ...(generating
-              ? [button(id("stopRest"), "残りの生成を止める")]
-              : [
-                  ...(total < DESIGNER.maxCount
-                    ? [
-                        button(id("addOne"), "もう1案だけ追加", {
-                          disabled: busy,
-                        }),
-                      ]
-                    : []),
-                  button(id("regroup"), "別の候補を生成", { disabled: busy }),
-                  button(id("conditions"), "調整する", { disabled: busy }),
-                  ...(d.previousGroup
-                    ? [
-                        button(id("prevGroup"), "前の組に戻す", {
-                          disabled: busy,
-                        }),
-                      ]
-                    : []),
-                ]),
-          ),
-          row(cancel),
-        ];
-        break;
       }
-      case "selected":
-      case "adjust":
-      case "style":
-      case "settings": {
-        const c = d.selected;
-        const heard = [
-          `▶ ${c.file}：${c.title}の声（試聴台詞「${safe(c.sample, 60)}」）`,
-          ...(d.trial
-            ? [
-                `▶ trial.wav：${safe(d.trial.label, 30)}「${safe(d.trial.text, 80)}」`,
-              ]
-            : []),
-        ];
-        if (s.screen === "selected") {
-          lines.push(
-            `**${name}の声** — ${c.title}を選択中（まだ登録していません）`,
-            `声の説明：${safe(c.caption, 200)}`,
-            `話す速度：${d.settings.speed}／普段の話し方：${style}`,
-            ...heard,
-          );
-          rows = [
-            row(
-              // With the AI, a wish replaces the buttons of 調整する, as in
-              // the plan; they come back once the AI could not answer.
-              ...(!this.ai || s.aiFailed
-                ? [button(id("adjust"), "調整する", { disabled: busy })]
-                : []),
-              ...(this.ai
-                ? [button(id("aiInput"), "希望を伝える", { disabled: busy })]
-                : []),
-              button(id("trialLine"), "別のセリフで試す", { disabled: busy }),
-            ),
-            row(
-              ...TRIAL_ACTS.map((a) =>
-                button(id("act", a.id), a.label, { disabled: busy }),
-              ),
-            ),
-            row(
-              button(id("undo"), "前に戻す", {
-                disabled: busy || !d.history.length,
-              }),
-              ...(d.group
-                ? [button(id("compare"), "比較に戻る", { disabled: busy })]
-                : []),
-              button(id("settings"), "読み上げ設定へ", {
-                style: 1,
-                disabled: busy,
-              }),
-              cancel,
-            ),
-          ];
-        } else if (s.screen === "adjust") {
-          lines.push(
-            `**${name}の声** — ${c.title}を調整`,
-            `話す速度：${d.settings.speed}（${V5_SPEED.min}〜${V5_SPEED.max}、0.05ずつ）`,
-            `普段の話し方：${style}`,
-            `声の説明：${safe(c.caption, 200)}`,
-            "速さと話し方は、今の声のまま試聴します。高さ・響きを変えるか別の声にすると、声を作り直します。",
-            ...heard,
-          );
-          rows = [
-            row(
-              button(id("speed", "up"), "少し速く", {
-                disabled: busy || !canStepSpeed(d.settings.speed, "up"),
-              }),
-              button(id("speed", "down"), "少し遅く", {
-                disabled: busy || !canStepSpeed(d.settings.speed, "down"),
-              }),
-              button(id("speed", "reset"), "標準の速さ", {
-                disabled: busy || d.settings.speed === 1,
-              }),
-            ),
-            row(
-              button(id("reshape"), "声の高さ・響きを変える", {
-                disabled: busy,
-              }),
-              button(id("style"), "話し方を変える", { disabled: busy }),
-              button(id("reseed"), "同じ条件で別の声", { disabled: busy }),
-            ),
-            row(button(id("back"), "戻る")),
-          ];
-        } else if (s.screen === "style") {
-          lines.push(
-            `**${name}の声** — 話し方を変える`,
-            `今の普段の話し方：${style}`,
-            "発言の冒頭で演技を指定したときは、その発言だけ演技が優先されます。",
-            ...heard,
-          );
-          rows = [
-            row(
-              ...STYLE_PRESETS.map((p) =>
-                button(id("preset", p.id), p.label, {
-                  style: d.settings.style === p.style ? 1 : 2,
-                  disabled: busy,
-                }),
-              ),
-            ),
-            row(
-              button(id("styleNone"), "既定に戻す", {
-                disabled: busy || !d.settings.style,
-              }),
-              button(id("styleFree"), "自由に入力", { disabled: busy }),
-              button(id("back"), "戻る"),
-            ),
-          ];
-        } else {
-          const cfg = CFG_KEYS.map(
-            (k) =>
-              `${CFG_LABELS[k].replace(/CFG$/, "")} ${d.settings[k] ?? "既定"}`,
-          ).join("／");
-          lines.push(
-            `**読み上げ設定** — ${c.title}`,
-            `声の名前：${d.settings.name ? safe(d.settings.name, 100) : "（登録するときに自動で付けます）"}`,
-            `普段の話し方：${style}`,
-            `話す速度：${d.settings.speed}`,
-            ...(this.tuning().steps
-              ? [
-                  `生成ステップ数：${d.settings.v5Steps ?? `起動設定（${this.launchSteps(s)}）`}`,
-                ]
-              : []),
-            ...(this.tuning().cfg ? [`CFG：${cfg}`] : []),
-            ...(this.untuned() ? [this.untuned()] : []),
-            `「この声と設定を登録」で、${c.title}の声（${c.file}）とこの設定を登録します。試した演技やセリフは登録しません。`,
-            ...heard,
-          );
-          rows = [
-            row(
-              button(id("basic"), "基本設定", { disabled: busy }),
-              ...(this.tuning().cfg
-                ? [button(id("advanced"), "詳細設定", { disabled: busy })]
-                : []),
-            ),
-            row(
-              button(id("tryNormal"), "通常の台詞で試す", { disabled: busy }),
-              button(id("tryActed"), "演技タグ付きで試す", { disabled: busy }),
-            ),
-            row(
-              button(id("back"), "前に戻る", { disabled: busy }),
-              button(id("register"), "この声と設定を登録", {
-                style: 3,
-                disabled: busy,
-              }),
-              cancel,
-            ),
-          ];
-        }
+      case "main":
+        lines.push(...this.summary(s), ...tip);
+        rows = this.buttons(s, id, busy, cancel);
         break;
-      }
     }
+    const job = s.job;
     const status = s.aiRequest
-      ? "⏳ AIの提案を待っています…"
+      ? "⏳ LLMの提案を待っています…"
       : s.registering
         ? "⏳ 登録しています…"
-        : s.trialRun
-          ? s.trialRun.started
-            ? "⏳ 試聴音声を生成中…"
-            : "⏳ 試聴音声の順番待ち…"
-          : s.regen?.active
-            ? `⏳ ${s.regen.candidates[0].status === "generating" ? "声を生成中…" : "声の生成の順番待ち…"}`
-            : "";
+        : job
+          ? job.kind === "trial"
+            ? job.started
+              ? "⏳ 試聴音声を生成中…"
+              : "⏳ 試聴音声の順番待ち…"
+            : job.started
+              ? "⏳ 声を生成中…"
+              : "⏳ 声の生成の順番待ち…"
+          : "";
     if (status) lines.push("", status);
     if (s.notice) lines.push("", s.notice);
     const expires = Math.floor(s.expires / 1000);
@@ -1575,5 +1276,108 @@ export class VoiceDesigner {
       `-# この画面はあなただけに見えています。期限 <t:${expires}:t>（<t:${expires}:R>）、操作するたびに${Math.round(this.ttlMs / 60000)}分延びます。`,
     );
     return { content: cut(lines.join("\n"), 1990), components: rows };
+  }
+  // The design's screen: what the preview is made from, as it is now.
+  summary(s) {
+    const d = s.draft;
+    const v = d.voice;
+    const p = d.preview;
+    const name = safe(s.name, 100);
+    const reference = d.usesReference();
+    const cfg = this.hasAdvanced(s)
+      ? CFG_FIELDS[s.kind]
+          .map(
+            ([key, label]) =>
+              `${label.replace(/CFG$/, "")} ${v[key] ?? "既定"}`,
+          )
+          .join("／")
+      : null;
+    const lines = [
+      `**${name}の声づくり**${p ? ` — 候補${p.number}` : ""}`,
+      reference
+        ? `参照音声（${safe(v.voiceId, 60)}）で読んでいます。${s.kind === "v5" ? "声の説明を変えると、説明から作り直します。" : ""}`
+        : "声の説明から作っています。",
+      `声の説明：${v.caption ? safe(v.caption, 400) : "なし"}`,
+      ...(s.kind === "v5"
+        ? [`話し方：${v.style ? safe(v.style, 120) : "指定なし"}`]
+        : []),
+      `試聴するセリフ：${safe(d.sample, 120)}`,
+      ...(s.kind === "drama3"
+        ? []
+        : [
+            `話す速度：${v.speed}${s.kind === "v5" && this.tuning().steps ? `／生成ステップ数：${v.v5Steps ?? `起動設定（${this.launchSteps(s)}）`}` : ""}`,
+          ]),
+      ...(cfg ? [`CFG：${cfg}`] : []),
+    ];
+    if (s.kind === "v4" && v.emotionBoost) lines.push("感情ブースト：オン");
+    if (this.fixedSteps(s) !== null)
+      lines.push("Small-MF：4ステップ固定・CFGは使用しません。");
+    if (s.kind === "v5" && this.untuned()) lines.push(this.untuned());
+    if (s.kind === "drama3") {
+      lines.push("Drama 3：速度・ステップ数・CFG・感情ブーストは使いません。");
+      // Without a reference, what is heard last becomes the voice's
+      // reference, whose way of speaking Drama 3 gives every line. With
+      // one, the reference gives both, and the description is not used.
+      lines.push(
+        reference
+          ? "参照音声があるので、声の説明は使いません。説明から作り直すときは［別の候補］を押してください。"
+          : "決定した候補の話し方が、この声の話し方になります。抑揚のあるセリフで試聴してください。",
+      );
+    }
+    if (p)
+      lines.push(
+        `▶ preview-${p.number}.wav：候補${p.number}${d.failed ? "（作り直せなかったので、前の設定のままの候補です）" : ""}`,
+      );
+    if (d.trial)
+      lines.push(`▶ trial.wav：別のセリフ「${safe(d.trial.text, 80)}」`);
+    return lines;
+  }
+  buttons(s, id, busy, cancel) {
+    const d = s.draft;
+    const decide = d.failed
+      ? button(id("retry"), "再度生成", { style: 1, disabled: busy })
+      : button(id("register"), "決定", {
+          style: 3,
+          disabled: busy || !d.preview,
+        });
+    const back = d.canGoBack()
+      ? [button(id("prev"), "前の候補", { disabled: busy })]
+      : [];
+    const advanced = this.hasAdvanced(s)
+      ? [button(id("advanced"), "詳細設定", { disabled: busy })]
+      : [];
+    if (s.kind === "v5")
+      return [
+        row(
+          button(id("reroll"), "別の候補", { disabled: busy }),
+          ...back,
+          button(id("basic"), "基本設定", { disabled: busy }),
+          ...advanced,
+          button(id("trial"), "別のセリフ", { disabled: busy || !d.preview }),
+        ),
+        row(
+          button(id("refs"), "参照音声から選択", { disabled: busy }),
+          button(id("voices"), "キャラの声から選択", { disabled: busy }),
+          ...(this.ai
+            ? [button(id("aiInput"), "LLM修正補助", { disabled: busy })]
+            : []),
+          decide,
+          cancel,
+        ),
+      ];
+    return [
+      row(
+        button(id("reroll"), "別の候補", { disabled: busy }),
+        ...back,
+        button(id("basic"), "基本設定", { disabled: busy }),
+        ...advanced,
+      ),
+      row(
+        button(id("voices"), "キャラの声から選択", { disabled: busy }),
+        button(id("refs"), "参照音声から選択", { disabled: busy }),
+        decide,
+        cancel,
+      ),
+    ];
   }
 }

@@ -217,7 +217,10 @@ function irodoriV5Payload(
   const delivery = irodoriV5Delivery(text);
   // The LLM's tagged line replaces only the input; the style stays as before.
   const input = assisted ?? delivery.input;
-  const styleCaption = delivery.styleCaption || voice.style;
+  // A voice saved before its two ways of speaking became one reads with the
+  // one it was made with when it has no other.
+  const styleCaption =
+    delivery.styleCaption || (voice.style ?? voice.sampleStyle);
   const hasReference =
     Boolean(referencePath) || hasReferenceVoice(voice.voiceId);
   if (provider.type === "speech") {

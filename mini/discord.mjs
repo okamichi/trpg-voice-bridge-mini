@@ -1,15 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { check } from "../src/contracts.mjs";
 import { voiceCommand } from "../src/chat-voices.mjs";
-import { hasReferenceVoice } from "../src/provider.mjs";
-import { remakeVoice } from "../src/voice-defaults.mjs";
-import { DESIGNER } from "../src/voice-designer.mjs";
+import {
+  CAPTION_EXAMPLE,
+  CAPTION_LABELS,
+  designKind,
+} from "../src/voice-designer.mjs";
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { HELP_TOPICS, helpText } from "./help.mjs";
 import { VoiceDesigner } from "./designer.mjs";
 
 // Everything Bridge Mini is operated with: five subcommands, a Collector
 // approval button, buttons that start a voice design and the list's pages.
+// The description of /bridge voice says what a description holds for the
+// model: v5 is told how a line is spoken apart from it.
+const voiceDescription = (label) =>
+  `${label}。省略すると、今の声を修正するか新しく作るかを選べます`;
 export const COMMAND = {
   name: "bridge",
   description: "TRPG Voice Bridge Mini",
@@ -37,7 +43,7 @@ export const COMMAND = {
         {
           type: 3,
           name: "description",
-          description: "声の説明。省略すると、今の声をもとに作り直します",
+          description: voiceDescription(CAPTION_LABELS.v4),
           required: false,
           max_length: 1000,
         },
@@ -74,31 +80,19 @@ export const COMMAND = {
   ],
 };
 
-// Irodori-TTS v5 also has /bridge design, after /bridge voice.
 export const V5_COMMAND = {
   ...COMMAND,
-  options: COMMAND.options.flatMap((option) =>
+  options: COMMAND.options.map((option) =>
     option.name === "voice"
-      ? [
-          option,
-          {
-            type: 1,
-            name: "design",
-            description:
-              "候補を聴き比べながら、あなただけに見える画面で声を作ります",
-            options: [
-              {
-                type: 3,
-                name: "character",
-                description: "キャラ名（VTTでの名前と同じにします）",
-                required: true,
-                autocomplete: true,
-                max_length: 200,
-              },
-            ],
-          },
-        ]
-      : [option],
+      ? {
+          ...option,
+          options: option.options.map((o) =>
+            o.name === "description"
+              ? { ...o, description: voiceDescription(CAPTION_LABELS.v5) }
+              : o,
+          ),
+        }
+      : option,
   ),
 };
 
@@ -143,6 +137,13 @@ export const DRAMA_JOIN_HINTS = [
   "ヒント：`（震える声で）` のように、丸カッコに自由な言葉で演技を書けます。書いた位置から効きます。詳しくは `/bridge help topic:感情`",
   "ヒント：`（笑い）` や `[ため息]` を、セリフの好きな位置に入れられます。詳しくは `/bridge help topic:感情`",
 ];
+// Who pressed a button, as the channel is told.
+const presser = (i) =>
+  i.member?.displayName ?? i.user?.globalName ?? i.user?.username ?? "";
+const validName = (name) =>
+  normalizeName(name) &&
+  [...name].length <= 200 &&
+  !/[<>\u0000-\u001f\u007f]/.test(name);
 const voicedHint = (name) =>
   `試しに **${name}** として \`（喜び）こんにちは！\` のように、感情を付けて発言してみてください。書き方は \`/bridge help topic:感情\``;
 
@@ -177,7 +178,7 @@ export const inviteUrl = (clientId) =>
 export class MiniDiscord {
   // tts() gives { status, error } of the bundled speech.cpp. family is its
   // model's, as voiceConstraints() gives it: help, hints and the list follow it.
-  // tuning is what a v5 model takes, as v5Tuning() gives it: /bridge design
+  // tuning is what a v5 model takes, as v5Tuning() gives it: the voice design
   // and help offer the step count and the CFG only where it takes them.
   constructor({
     app,
@@ -186,7 +187,7 @@ export class MiniDiscord {
     tuning = { steps: true, cfg: true },
     log = () => {},
     pairingPollMs = 1000,
-    // The clock and limits of /bridge design, for tests.
+    // The clock, limits and LLM of the voice design, for tests.
     designerOptions = {},
   }) {
     Object.assign(this, { app, tts, family, tuning, log });
@@ -196,7 +197,6 @@ export class MiniDiscord {
     this.channel = null;
     this.owner = null;
     this.reported = new Set();
-    this.designJobs = new Set();
     this.pairings = new Map();
     this.lastFailure = 0;
     // /bridge list's filters, by the ID its buttons carry.
@@ -208,7 +208,7 @@ export class MiniDiscord {
     this.toldRefused = false;
     // Names a bare （ブリッジ声登録） was just answered with a button for.
     this.offered = new Map();
-    // Registrations /bridge design reports to its owner alone.
+    // Registrations the voice design reports to its owner alone.
     this.quietJobs = new Set();
     this.voiceDesigner = new VoiceDesigner({
       discord: this,
@@ -216,15 +216,6 @@ export class MiniDiscord {
       log: (message) => this.log(message),
       ...designerOptions,
     });
-    // Chat commands register at once; the form opens only from Discord.
-    this.designer = {
-      enabled: () => this.family === "irodori-v5",
-      run: (task, valid) => {
-        check(this.bot?.designVoice, "Discord Botにログインしてください", 503);
-        this.designJobs.add(task.job.id);
-        return this.bot.designVoice(task, valid);
-      },
-    };
     this.onNotification = (n) => this.notification(n);
     this.engine.on("notification", this.onNotification);
     this.onUnread = (u) => this.unread(u);
@@ -235,29 +226,14 @@ export class MiniDiscord {
     this.timer = setInterval(() => void this.announcePairings(), pairingPollMs);
     this.timer.unref();
   }
-  // The voice design form is posted where /bridge join was run.
-  designSettings = () =>
-    this.channel
-      ? { enabled: true, ...this.channel }
-      : { enabled: false, guildId: "", channelId: "" };
   // Wraps Bridge's createBot so the same client also serves Mini's commands.
+  // Mini makes voices in its own design, seen by the one making it; Bridge's
+  // form, posted to the channel, stays off.
   botFactory(createBot) {
     return async (options) => {
       const bot = await createBot({
         ...options,
-        designSettings: this.designSettings,
-        // Steps are a launch option, not a property of a voice; that leaves
-        // the form's fifth field to the emotion boost.
-        designAdvancedKeys: [
-          "seed",
-          "cfgScaleText",
-          "cfgScaleCaption",
-          "cfgScaleSpeaker",
-          "emotionBoost",
-        ],
-        // The forms and /bridge design share one limit.
-        designLimit: DESIGNER.slots,
-        designOthers: () => this.voiceDesigner.count(),
+        designSettings: () => ({ enabled: false }),
       });
       await this.attach(bot);
       return bot;
@@ -309,9 +285,9 @@ export class MiniDiscord {
 
   // Engine's identify hook passes every chat line here first. With a
   // description, （ブリッジ声登録） registers at once, as in Bridge. Bare, it
-  // only offers buttons: nothing is generated until someone asks for it. A
-  // name that has a voice is offered to fix that voice, from its settings and
-  // its reference, or to make a new one from a description.
+  // only offers buttons: nothing is generated until someone asks for it, in
+  // a design only they see. A name that has a voice is offered to fix that
+  // voice, from its settings and its reference, or to make a new one.
   chatCommand(event) {
     const command = voiceCommand(event.text);
     if (command?.kind !== "register" || command.caption || !this.channel)
@@ -323,44 +299,15 @@ export class MiniDiscord {
     setImmediate(() => {
       const character = findByName(this.store.config, name);
       if (!character?.enabled) return;
-      const voiced = this.store.config.voiceProfiles.some(
-        (v) => v.id === character.voiceProfileId,
-      );
-      void this.post(
-        this.withDesigner(
-          voiced
-            ? this.voicedChoice(character)
-            : {
-                content: `**${safe(character.displayName)}** の声を作りますか？`,
-                components: [
-                  row(
-                    button(`mini:voice:${character.id}`, "声を作る", 1),
-                    button(`mini:cancel:${character.id}`, "キャンセル"),
-                  ),
-                ],
-              },
-          character,
-        ),
-      );
+      const offer = this.voiceChoice(character, "chat");
+      // A line in the VTT cannot tell who wrote it: the design is the one
+      // who presses a button.
+      void this.post({
+        ...offer,
+        content: `${offer.content}\n押した人だけに見える画面で作ります。`,
+      });
     });
     return event;
-  }
-  // v5 adds, before キャンセル, a button that opens /bridge design for the
-  // one who presses it: a line in the VTT cannot tell who wrote it.
-  withDesigner(offer, character) {
-    if (this.family !== "irodori-v5") return offer;
-    const [first] = offer.components;
-    const buttons = [...first.components];
-    buttons.splice(
-      buttons.length - 1,
-      0,
-      button(`mini:design:${character.id}`, "聴き比べて作る"),
-    );
-    return {
-      ...offer,
-      content: `${offer.content}\n「聴き比べて作る」は、押した人だけに見える画面で候補を聴き比べて作ります。`,
-      components: [row(...buttons), ...offer.components.slice(1)],
-    };
   }
   notification(n) {
     if (n.type === "characters.changed") this.reportVoiceCommands();
@@ -411,7 +358,7 @@ export class MiniDiscord {
       )
         continue;
       this.reported.add(job.id);
-      // /bridge design tells its owner alone.
+      // The voice design tells its owner, and the message it started from.
       if (this.quietJobs.delete(job.id)) continue;
       const name = safe(this.characterName(job.characterId));
       const offered = this.offered.get(
@@ -432,12 +379,9 @@ export class MiniDiscord {
         });
       else if (job.kind === "delete")
         void this.post({ content: `**${name}** の声の割り当てを外しました。` });
-      // The design form reports its own registration; the hint follows it.
       else
         void this.post({
-          content: this.designJobs.has(job.id)
-            ? voicedHint(name)
-            : `**${name}** の声を登録しました。\n${voicedHint(name)}`,
+          content: `**${name}** の声を登録しました。\n${voicedHint(name)}`,
         });
     }
   }
@@ -498,8 +442,6 @@ export class MiniDiscord {
     check(voice, "先にボイスチャンネルに入ってから実行してください");
     this.requireTts();
     await this.requireTextChannel(i);
-    if (this.channel && this.channel.channelId !== i.channelId)
-      this.bot.cancelDesigns();
     this.channel = { guildId: i.guildId, channelId: i.channelId };
     this.owner = i.user.id;
     await this.extension.admin({
@@ -527,7 +469,7 @@ export class MiniDiscord {
     await i.editReply(
       plain(
         [
-          `<#${voice.id}> に入室し、読み上げを始めました。通知と声づくりのフォームは、このチャンネルに出します。`,
+          `<#${voice.id}> に入室し、読み上げを始めました。通知は、このチャンネルに出します。`,
           online
             ? `Collector：接続中（${online}件）`
             : "Collector：未接続。VTTのタブでCollectorを接続してください。",
@@ -536,7 +478,7 @@ export class MiniDiscord {
                 `声が未登録のキャラ：${silent.slice(0, 10).join("、")}${silent.length > 10 ? ` ほか${silent.length - 10}人` : ""}`,
               ]
             : []),
-          "声の登録：VTTのチャットで `（ブリッジ声登録）声の説明` と発言します。説明を省いて `（ブリッジ声登録）` だけにすると、ここに「声を作る」ボタンを出します。",
+          "声の登録：VTTのチャットで `（ブリッジ声登録）声の説明` と発言します。説明を省いて `（ブリッジ声登録）` だけにすると、ここに「新しく声を作る」ボタンを出します。押した人だけに見える画面で作ります。",
           this.hint(),
           "使い方：`/bridge help`　声の一覧：`/bridge list`",
         ].join("\n"),
@@ -666,134 +608,91 @@ export class MiniDiscord {
       (v) => v.id === character.voiceProfileId,
     );
   }
-  // What a character with a voice is offered. v5 makes the voice again from
-  // its description, or keeps it and changes how it reads.
-  voicedChoice(character) {
+  // What a character is offered, the same for every model: to fix the voice
+  // it has, or to make a new one. marker tells where the buttons are shown:
+  // "chat" under a chat line, seen by everyone, or "menu" in the choice only
+  // the asker sees.
+  voiceChoice(character, marker) {
     const name = safe(character.displayName);
-    return this.family === "irodori-v5"
-      ? {
-          content: `**${name}** の声を作り直しますか？ 声はそのままで設定を変えますか？`,
-          components: [
-            row(
-              button(`mini:remake:${character.id}`, "声を作り直す"),
-              button(`mini:edit:${character.id}`, "声はそのまま設定を変える"),
-              button(`mini:cancel:${character.id}`, "キャンセル"),
-            ),
-          ],
-        }
-      : {
-          content: `**${name}** の声を直しますか？ 新しく作りますか？`,
-          components: [
-            row(
-              button(`mini:edit:${character.id}`, "今の声を直す", 1),
-              button(`mini:voice:${character.id}`, "新しく作る"),
-              button(`mini:cancel:${character.id}`, "キャンセル"),
-            ),
-          ],
-        };
+    const voiced = this.voiced(character);
+    const id = (kind) => `mini:${kind}:${character.id}:${marker}`;
+    return {
+      content: voiced
+        ? `**${name}** の声を修正しますか？ 新しく作りますか？`
+        : `**${name}** の声を作りますか？`,
+      components: [
+        row(
+          ...(voiced ? [button(id("edit"), "声を修正", 1)] : []),
+          button(id("voice"), "新しく声を作る", voiced ? 2 : 1),
+          button(id("cancel"), "キャンセル"),
+        ),
+      ],
+    };
   }
   // The choice, seen by the one who asked: /bridge voice and the list's menu.
   async offerChoice(i, character) {
-    const { content, components } = this.voicedChoice(character);
+    const { content, components } = this.voiceChoice(character, "menu");
     await i.reply({ ...plain(content, { components }), flags: EPHEMERAL });
   }
-  // The buttons under a line and /bridge list's menu start a design the same
-  // way. Fixing starts from the current voice, with its settings and its
-  // reference, as /bridge voice without a description does; v5 opens its
-  // form that keeps the reference.
-  async fixVoice(i, character) {
-    check(
-      this.voiced(character),
-      "このキャラにはまだ声がありません。（ブリッジ声登録）で作ってください",
-    );
-    await i.deferReply({ flags: EPHEMERAL });
-    await this.design(i, character.displayName, { mode: "settings" });
+  // How a design started by a button answers: one under a chat line also
+  // rewrites that message, one in the choice replaces the choice.
+  where(i, marker) {
+    return {
+      ...(marker === "chat" && i.message
+        ? { origin: { message: i.message, by: presser(i) } }
+        : {}),
+      update: marker === "menu",
+    };
   }
-  // v5 makes a voice again from the description it has, asked for first when
-  // it has none.
-  async remake(i, character) {
-    const current = this.store.config.voiceProfiles.find(
-      (v) => v.id === character.voiceProfileId,
-    );
-    if (!current?.caption.trim()) return this.newVoice(i, character);
-    await i.deferReply({ flags: EPHEMERAL });
-    await this.design(i, character.displayName, { mode: "reference" });
-  }
-  // A new voice starts from a description, asked for in a form. The form has
-  // to be Discord's first answer to the press, so nothing is deferred first.
-  async newVoice(i, character) {
+  // A new voice starts from a description: v5 decides it in its design, v4
+  // and Drama 3 ask for it in a form. The form has to be Discord's first
+  // answer to the press, so nothing is deferred first; its custom ID keeps
+  // where the button was.
+  async newVoice(i, character, marker = "") {
+    if (this.family === "irodori-v5")
+      return this.voiceDesigner.start(
+        i,
+        character.displayName,
+        this.where(i, marker),
+      );
     const current = this.store.config.voiceProfiles.find(
       (v) => v.id === character.voiceProfileId,
     );
     await i.showModal({
-      custom_id: `mini:voice:${character.id}`,
+      custom_id: `mini:voice:${character.id}${marker ? `:${marker}` : ""}`,
       title: `${character.displayName.slice(0, 30)}の声を作る`,
       components: [
         row({
           type: 4,
           custom_id: "description",
-          label: "声の説明",
+          label: CAPTION_LABELS[designKind(this.family)],
           style: 2,
           required: true,
           max_length: 1000,
-          placeholder: "例：落ち着いた知的な若い女性の声。",
+          placeholder: CAPTION_EXAMPLE,
           ...(current?.caption ? { value: current.caption } : {}),
         }),
       ],
     });
   }
-  // mode is v5's form: "reference" or "settings".
-  async design(i, name, { caption = "", mode = "reference" } = {}) {
+  // /bridge voice: a description makes a voice from it at once; without
+  // one, a name with a voice is offered the choice, and a name without one
+  // a new voice.
+  async voice(i) {
+    const name = i.options.getString("character") ?? "";
+    const caption = (i.options.getString("description") ?? "").trim();
+    const character = findByName(this.store.config, normalizeName(name));
+    if (caption) return this.voiceDesigner.start(i, name, { caption });
+    if (character?.enabled && this.voiced(character))
+      return this.offerChoice(i, character);
+    if (this.family === "irodori-v5") return this.voiceDesigner.start(i, name);
     check(this.bot, "Discord Botにログインしてください", 503);
-    check(
-      normalizeName(name) &&
-        [...name].length <= 200 &&
-        !/[<>\u0000-\u001f\u007f]/.test(name),
-      "キャラ名が不正です",
-    );
-    check(
-      [...caption].length <= 1000 && !/[<>\u0000]/.test(caption),
-      "声の説明が不正です",
-    );
+    check(validName(name), "キャラ名が不正です");
     this.requireTts();
-    if (!this.channel) {
-      await this.requireTextChannel(i);
-      this.channel = { guildId: i.guildId, channelId: i.channelId };
-    }
-    const { character, created } = ensureCharacter(this.store, name);
+    const { character: made, created } = ensureCharacter(this.store, name);
     if (created) this.engine.notify("characters.changed");
-    const current = this.store.config.voiceProfiles.find(
-      (v) => v.id === character.voiceProfileId,
-    );
-    let base = caption ? undefined : current;
-    if (this.family === "irodori-v5")
-      if (mode === "settings") {
-        check(
-          current,
-          "このキャラにはまだ声がありません。（ブリッジ声登録）で作ってください",
-        );
-        check(
-          hasReferenceVoice(current.voiceId),
-          "この声には参照音声がありません。「声を作り直す」で作ってください",
-        );
-        base = current;
-      } else {
-        // Made again, a voice keeps its seed and its settings for reading.
-        base = current && remakeVoice(current);
-        check(caption || base?.caption.trim(), "声の説明を入力してください");
-      }
-    check(caption || base, "声の説明を入力してください");
-    const { orderId } = this.engine.chatVoices.design(
-      character,
-      this.designer,
-      { caption, base, mode },
-    );
-    this.designJobs.add(orderId);
-    await i.editReply(
-      plain(
-        `**${safe(character.displayName)}** の声づくりを <#${this.channel.channelId}> で始めました。`,
-      ),
-    );
+    check(made.enabled, "キャラが無効です");
+    await this.newVoice(i, made);
   }
   async pair(i, id, action) {
     check(
@@ -848,28 +747,7 @@ export class MiniDiscord {
               { flags: EPHEMERAL },
             ),
           );
-        else if (sub === "design")
-          await this.voiceDesigner.start(
-            i,
-            i.options.getString("character") ?? "",
-          );
-        else if (sub === "voice") {
-          const name = i.options.getString("character") ?? "";
-          const caption = (i.options.getString("description") ?? "").trim();
-          const character = findByName(this.store.config, normalizeName(name));
-          // Without a description, v5 asks which form a voice opens with.
-          if (
-            this.family === "irodori-v5" &&
-            !caption &&
-            character?.enabled &&
-            this.voiced(character)
-          )
-            await this.offerChoice(i, character);
-          else {
-            await i.deferReply({ flags: EPHEMERAL });
-            await this.design(i, name, { caption });
-          }
-        }
+        else if (sub === "voice") await this.voice(i);
         return;
       }
       if (i.customId?.startsWith("dz:")) {
@@ -880,8 +758,7 @@ export class MiniDiscord {
       if (prefix !== "mini") return;
       if (kind === "pair") await this.pair(i, id, action);
       else if (kind === "list") await this.turnPage(i, id, action);
-      // Declining the offer under a bare （ブリッジ声登録） takes its buttons
-      // away; the voice stays as it is.
+      // Declining the offer takes its buttons away; the voice stays as it is.
       else if (kind === "cancel") {
         const name = this.store.config.characters.find(
           (c) => c.id === id,
@@ -904,23 +781,24 @@ export class MiniDiscord {
           404,
         );
         // The menu decides by the data as it is when a name is chosen.
-        const voiced = this.store.config.voiceProfiles.some(
-          (v) => v.id === character.voiceProfileId,
-        );
-        if (kind === "design")
-          await this.voiceDesigner.start(i, character.displayName);
-        else if (kind === "remake") await this.remake(i, character);
-        else if (kind === "pick" && voiced && this.family === "irodori-v5")
-          await this.offerChoice(i, character);
-        else if (kind === "edit" || (kind === "pick" && voiced))
-          await this.fixVoice(i, character);
-        else if (kind === "voice" && i.isModalSubmit?.()) {
-          await i.deferReply({ flags: EPHEMERAL });
-          await this.design(i, character.displayName, {
-            caption: i.fields.getTextInputValue("description").trim(),
+        if (kind === "pick")
+          await (this.voiced(character)
+            ? this.offerChoice(i, character)
+            : this.newVoice(i, character));
+        else if (kind === "edit")
+          await this.voiceDesigner.start(i, character.displayName, {
+            from: "fix",
+            ...this.where(i, action),
           });
-        } else if (kind === "voice" || kind === "pick")
-          await this.newVoice(i, character);
+        else if (kind === "voice" && i.isModalSubmit?.())
+          await this.voiceDesigner.start(i, character.displayName, {
+            caption: i.fields.getTextInputValue("description"),
+            ...this.where(i, action),
+          });
+        // Buttons posted before the design was one keep working: 声を作り直す
+        // and 聴き比べて作る make a new voice.
+        else if (["voice", "remake", "design"].includes(kind))
+          await this.newVoice(i, character, action);
       }
     } catch (error) {
       const content = error.status

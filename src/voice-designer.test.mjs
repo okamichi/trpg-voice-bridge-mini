@@ -1,89 +1,39 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  CandidateScheduler,
+  CAPTION_LABELS,
   DesignDraft,
+  STYLE_LABEL,
+  V4_SAMPLE,
   VOICE_PITCHES,
   VOICE_TIMBRES,
-  actedLine,
-  canStepSpeed,
   checkCaption,
   composeCaption,
-  readAdvanced,
-  readBasic,
-  readDesignAdvanced,
-  stepSpeed,
+  designKind,
 } from "./voice-designer.mjs";
 import {
+  DRAMA_VOICE_CONFIRMATION,
   IRODORI_V5_VOICE_CONFIRMATION,
   V5_SAMPLE_STYLE,
 } from "./voice-defaults.mjs";
-import { irodoriV5Delivery } from "./irodori-v5.mjs";
 
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-
-// A clock the test moves: timers fire as it passes them.
-function fakeClock() {
-  const clock = { t: 0, timers: new Set() };
-  clock.now = () => clock.t;
-  clock.setTimer = (fn, ms) => {
-    const timer = { at: clock.t + ms, fn };
-    clock.timers.add(timer);
-    return timer;
-  };
-  clock.clearTimer = (timer) => clock.timers.delete(timer);
-  clock.advance = (ms) => {
-    const end = clock.t + ms;
-    for (;;) {
-      const [next] = [...clock.timers]
-        .filter((x) => x.at <= end)
-        .sort((a, b) => a.at - b.at);
-      if (!next) break;
-      clock.t = next.at;
-      clock.timers.delete(next);
-      next.fn();
-    }
-    clock.t = end;
-  };
-  return clock;
-}
-// A TTS the test drives: each job is started and finished by hand.
-function fakeTts(clock, options = {}) {
-  const jobs = [];
-  const scheduler = new CandidateScheduler({
-    budgetMs: 60000,
-    now: clock.now,
-    setTimer: clock.setTimer,
-    clearTimer: clock.clearTimer,
-    ...options,
-    run: (request, candidate, { signal, onStart }) =>
-      new Promise((resolve, reject) => {
-        const job = { request, candidate, signal, onStart, resolve, reject };
-        signal.addEventListener("abort", () => reject(signal.reason), {
-          once: true,
-        });
-        jobs.push(job);
-      }),
-  });
-  // Starts the next job, lets ms pass and finishes it.
-  const take = async (ms) => {
-    await flush();
-    const job = jobs.shift();
-    assert.ok(job, "a candidate is waiting for the TTS");
-    job.onStart();
-    clock.advance(ms);
-    job.resolve(Buffer.from(`${job.request.owner}-${job.candidate.label}`));
-    await flush();
-    return job;
-  };
-  return { scheduler, jobs, take };
-}
-const request = (owner, labels, extra = {}) => ({
-  owner,
-  candidates: labels.map((label) => ({ label })),
-  ...extra,
+// A v5 voice saved with a reference, both ways of speaking and a line.
+const saved = () => ({
+  id: "old",
+  name: "メリッサの声",
+  provider: "irodori-local",
+  voiceId: "chat-old",
+  caption: "低い声。",
+  seed: "7",
+  speed: 1.1,
+  steps: 20,
+  v5Steps: 30,
+  style: "淡々とした話し方。",
+  sampleStyle: "前の話し方。",
+  cfgScaleText: 0,
+  cfgScaleCaption: 2,
+  sample: "（演技：囁くように）前のセリフ。",
 });
-const statuses = (r) => r.candidates.map((c) => c.status);
 
 test("the same choices make the same description; every pair makes its own", () => {
   const all = new Set();
@@ -103,358 +53,252 @@ test("a typed description is checked as /bridge voice checks it and used as writ
   const typed = "透明感のある少し高めの声。柔らかく、芯がある。";
   assert.equal(checkCaption(`  ${typed}\n`), typed);
   assert.throws(() => checkCaption("   "), /入力してください/);
+  assert.equal(checkCaption("  ", { required: false }), "");
   assert.throws(() => checkCaption("声<b>"), /不正/);
   assert.throws(() => checkCaption("あ".repeat(1001)), /1000文字/);
   assert.equal(checkCaption("あ".repeat(1000)).length, 1000);
   const draft = new DesignDraft();
   draft.setCaption(typed);
-  assert.equal(draft.captionSource, "typed");
-  const [a] = draft.newGroup(1).candidates;
-  assert.equal(draft.candidateVoice(a).caption, typed);
+  assert.equal(draft.previewVoice().caption, typed);
 });
 
-test("the speed moves by 0.05 within 0.8 to 1.2, and back to 1", () => {
-  assert.equal(stepSpeed(1, "up"), 1.05);
-  assert.equal(stepSpeed(1.15, "up"), 1.2);
-  assert.equal(stepSpeed(0.85, "down"), 0.8);
-  assert.equal(stepSpeed(1.2, "reset"), 1);
-  assert.throws(() => stepSpeed(1.2, "up"), /0.8〜1.2/);
-  assert.throws(() => stepSpeed(0.8, "down"), /0.8〜1.2/);
-  assert.equal(canStepSpeed(1.2, "up"), false);
-  assert.equal(canStepSpeed(1.2, "down"), true);
-  let speed = 1;
-  for (let n = 0; n < 4; n++) speed = stepSpeed(speed, "up");
-  assert.equal(speed, 1.2, "no drift after several steps");
+test("each model has its kind of design, and its labels fit Discord's 45 characters", () => {
+  assert.equal(designKind("irodori-v5"), "v5");
+  assert.equal(designKind("drama3"), "drama3");
+  assert.equal(designKind("irodori-tts"), "v4");
+  assert.equal(designKind(null), "v4");
+  for (const label of [...Object.values(CAPTION_LABELS), STYLE_LABEL])
+    assert.ok([...label].length <= 45, label);
+  // v5 is told who speaks and how apart; v4 and Drama 3 in the description.
+  assert.match(CAPTION_LABELS.v5, /誰の声か：/);
+  assert.match(CAPTION_LABELS.v4, /どう話すか/);
+  assert.match(STYLE_LABEL, /どう話すか/);
 });
 
-test("reading settings: blank and 0 differ, and a value out of range changes nothing", () => {
-  const settings = { speed: 1, cfgScaleText: 3 };
-  assert.deepEqual(
-    readAdvanced(settings, {
+test("a new voice has its own seed and the model's line; v5 also the default way of speaking", () => {
+  const a = new DesignDraft({ kind: "v5" });
+  const b = new DesignDraft({ kind: "v5" });
+  assert.notEqual(a.voice.seed, b.voice.seed);
+  assert.equal(a.voice.voiceId, "none");
+  assert.equal(a.voice.style, V5_SAMPLE_STYLE);
+  assert.equal(a.sample, IRODORI_V5_VOICE_CONFIRMATION);
+  assert.equal(a.line(), IRODORI_V5_VOICE_CONFIRMATION);
+  const v4 = new DesignDraft({ kind: "v4", current: saved(), from: "new" });
+  assert.equal(v4.voice.style, undefined, "v4 is told no way of speaking");
+  assert.equal(v4.voice.caption, "", "a new v4 voice keeps nothing");
+  assert.equal(v4.sample, V4_SAMPLE);
+  assert.equal(
+    new DesignDraft({ kind: "drama3" }).sample,
+    DRAMA_VOICE_CONFIRMATION,
+  );
+  // Without a description or a reference there is nothing to hear.
+  assert.throws(() => a.ready(), /声の説明を入力してください/);
+});
+
+test("v5 made again keeps the voice's settings and seed, less its reference and line", () => {
+  const draft = new DesignDraft({
+    kind: "v5",
+    current: saved(),
+    from: "remake",
+  });
+  assert.equal(draft.voice.seed, "7");
+  assert.equal(draft.voice.voiceId, "none");
+  assert.equal(draft.voice.caption, "低い声。");
+  assert.equal(draft.voice.v5Steps, 30);
+  assert.equal(draft.voice.cfgScaleCaption, 2);
+  // Of the two ways of speaking, the one lines were read with is kept.
+  assert.equal(draft.voice.style, "淡々とした話し方。");
+  assert.equal(draft.voice.sampleStyle, undefined);
+  assert.equal(draft.sample, IRODORI_V5_VOICE_CONFIRMATION);
+  // A voice with only the way it was made with reads with that one.
+  const old = saved();
+  delete old.style;
+  assert.equal(
+    new DesignDraft({ kind: "v5", current: old, from: "remake" }).voice.style,
+    "前の話し方。",
+  );
+  // 説明を決める makes it with another seed.
+  draft.setCaption("高い声。");
+  draft.fresh();
+  assert.notEqual(draft.voice.seed, "7");
+});
+
+test("a voice fixed starts from its reference and line; v5 hears the line without its delivery", () => {
+  const draft = new DesignDraft({ kind: "v5", current: saved(), from: "fix" });
+  assert.equal(draft.voice.voiceId, "chat-old");
+  assert.equal(draft.sample, "（演技：囁くように）前のセリフ。");
+  assert.equal(draft.line(), "前のセリフ。");
+  assert.equal(draft.referenceSample, "（演技：囁くように）前のセリフ。");
+  assert.doesNotThrow(() => draft.ready());
+  const v4 = new DesignDraft({ kind: "v4", current: saved(), from: "fix" });
+  assert.equal(v4.line(), "（演技：囁くように）前のセリフ。");
+});
+
+test("settings: blank and 0 differ, and a value out of range changes nothing", () => {
+  const draft = new DesignDraft({
+    kind: "v5",
+    current: saved(),
+    from: "remake",
+  });
+  const before = structuredClone(draft.voice);
+  for (const [fields, message] of [
+    [{ speed: "1.5" }, /話す速度は0.8〜1.2/],
+    [{ speed: "" }, /話す速度/],
+    [{ v5Steps: "0" }, /ステップ数/],
+    [{ v5Steps: "2.5" }, /ステップ数/],
+    [{ style: "あ".repeat(201) }, /200文字/],
+    [{ caption: "声<b>" }, /不正/],
+    [{ sample: "あ".repeat(501) }, /500文字/],
+  ])
+    assert.throws(() => draft.setBasic(fields), message);
+  assert.throws(() => draft.setAdvanced({ cfgScaleText: "11" }), /本文CFG/);
+  assert.deepEqual(draft.voice, before);
+  assert.equal(
+    draft.setBasic({ speed: "1.1", style: "淡々とした話し方。" }),
+    false,
+  );
+  assert.equal(
+    draft.setAdvanced({
+      cfgScaleVoice: "",
       cfgScaleText: "",
       cfgScaleSpeaker: "0",
       cfgScaleStyle: "２．５",
       cfgScaleTag: "10",
     }),
-    { speed: 1, cfgScaleSpeaker: 0, cfgScaleStyle: 2.5, cfgScaleTag: 10 },
+    true,
   );
-  assert.throws(
-    () => readAdvanced(settings, { cfgScaleText: "11" }),
-    /本文CFGは空欄または0〜10/,
-  );
-  assert.throws(() => readAdvanced(settings, { cfgScaleTag: "-1" }), /0〜10/);
-  assert.deepEqual(
-    readBasic(settings, {
-      name: " メリッサの声 ",
-      style: "",
-      speed: "1.1",
-      v5Steps: "32",
-    }),
-    { speed: 1.1, cfgScaleText: 3, name: "メリッサの声", v5Steps: 32 },
-  );
-  for (const [fields, message] of [
-    [{ speed: "1.5" }, /話す速度は0.8〜1.2/],
-    [{ speed: "" }, /話す速度/],
-    [{ speed: "1", v5Steps: "0" }, /ステップ数/],
-    [{ speed: "1", v5Steps: "2.5" }, /ステップ数/],
-    [{ speed: "1", style: "あ".repeat(201) }, /200文字/],
-  ])
-    assert.throws(() => readBasic(settings, fields), message);
-  const draft = new DesignDraft({
-    current: {
-      id: "v",
-      name: "前の名前",
-      provider: "irodori-local",
-      voiceId: "chat-old",
-      caption: "低い声。",
-      seed: "7",
-      speed: 1.1,
-      steps: 20,
-      cfgScaleText: 3,
-    },
-  });
-  const before = structuredClone(draft.settings);
-  assert.throws(() => draft.setBasic({ name: "x", speed: "2" }));
-  assert.throws(() => draft.setAdvanced({ cfgScaleText: "abc" }));
-  assert.deepEqual(draft.settings, before);
-  assert.deepEqual(readDesignAdvanced({ seed: "", cfgScaleVoice: "" }), {
-    seed: null,
-    cfgScaleVoice: null,
-  });
-  assert.equal(readDesignAdvanced({ seed: "０42" }).seed, "42");
-  assert.throws(
-    () => readDesignAdvanced({ seed: "9223372036854775808" }),
-    /seed/,
-  );
-});
-
-test("a group differs only in its seed; a seed named in the advanced settings goes to A", () => {
-  const draft = new DesignDraft();
-  draft.choose("high", "soft");
-  const group = draft.newGroup(3);
-  const [a, b, c] = group.candidates;
-  assert.deepEqual(
-    group.candidates.map((x) => x.label),
-    ["A", "B", "C"],
-  );
-  assert.equal(new Set([a.seed, b.seed, c.seed]).size, 3);
-  for (const x of [b, c]) {
-    assert.equal(x.caption, a.caption);
-    assert.equal(x.sample, IRODORI_V5_VOICE_CONFIRMATION);
-    assert.equal(x.sampleStyle, V5_SAMPLE_STYLE);
-  }
-  // A candidate is heard with the delivery of the line it is made with.
-  const voice = draft.candidateVoice(a);
-  assert.equal(voice.style, V5_SAMPLE_STYLE);
-  assert.equal(voice.voiceId, "none");
-  assert.equal(voice.sample, undefined);
-  draft.setDesignAdvanced({ seed: "12345", cfgScaleVoice: "0" });
-  const next = draft.newGroup(2);
-  assert.equal(next.candidates[0].seed, "12345");
-  assert.notEqual(next.candidates[1].seed, "12345");
-  assert.equal(draft.candidateVoice(next.candidates[0]).cfgScaleVoice, 0);
-  assert.equal(draft.previousGroup, group, "the group before is kept");
-  draft.swapGroups();
-  assert.equal(draft.group, group);
-  // One more, up to three.
-  const single = new DesignDraft();
-  single.setCaption("低い声。");
-  single.newGroup(1);
-  single.addCandidate();
-  single.addCandidate();
-  assert.throws(() => single.addCandidate(), /3案まで/);
-});
-
-test("choosing, changing and going back keep each candidate's WAV and words", () => {
-  const draft = new DesignDraft();
-  draft.setCaption("低く落ち着いた声。");
-  const [a, b] = draft.newGroup(2).candidates;
-  assert.throws(() => draft.select("A"), /まだ選べません/);
-  Object.assign(a, { status: "done", wav: Buffer.from("A") });
-  Object.assign(b, { status: "done", wav: Buffer.from("B") });
-  draft.select("B");
-  assert.equal(draft.history.length, 0);
-  assert.equal(draft.setSpeed("up"), true);
-  assert.equal(draft.settings.speed, 1.05);
-  draft.setStyle("穏やかで優しい話し方。");
-  // A trial reads with the reading settings, not the line's delivery.
-  assert.equal(draft.trialVoice().style, "穏やかで優しい話し方。");
-  assert.equal(draft.trialVoice().speed, 1.05);
-  // The same conditions with another seed; the description now with this seed.
-  const other = draft.derive("reseed");
-  assert.notEqual(other.seed, b.seed);
-  assert.equal(other.caption, b.caption);
-  draft.setCaption("高く明るい声。");
-  const reshaped = draft.derive("reshape");
-  assert.equal(reshaped.seed, b.seed);
-  assert.equal(reshaped.caption, "高く明るい声。");
-  Object.assign(reshaped, { status: "done", wav: Buffer.from("B2") });
-  draft.adopt(reshaped);
-  assert.equal(draft.registration().caption, "高く明るい声。");
-  draft.undo();
-  assert.equal(draft.selected, b);
-  assert.equal(draft.settings.style, "穏やかで優しい話し方。");
-  draft.undo();
-  draft.undo();
-  assert.equal(draft.settings.speed, 1);
-  assert.equal(draft.settings.style, undefined);
-  assert.throws(() => draft.undo(), /戻せる変更はありません/);
-  // The acting buttons act on the line last tried, or the candidate's own.
-  assert.equal(draft.trialBase(), IRODORI_V5_VOICE_CONFIRMATION);
-  draft.trialText = "今日はここまで。";
-  assert.equal(
-    actedLine("anger", draft.trialBase()),
-    "（怒り）今日はここまで。",
-  );
-  for (const act of ["joy", "anger", "sadness", "whisper"])
-    assert.doesNotThrow(() =>
-      irodoriV5Delivery(actedLine(act, "行きましょう。")),
-    );
-  assert.match(
-    irodoriV5Delivery(actedLine("anger", "行きましょう。")).input,
-    /^\[angry\]/,
-  );
-});
-
-test("a voice made again keeps its settings; the registration holds the chosen words", () => {
-  const current = {
-    id: "old",
-    name: "メリッサの声",
-    provider: "irodori-local",
-    voiceId: "chat-old",
-    caption: "低い声。",
-    seed: "7",
-    speed: 1.1,
-    steps: 20,
-    v5Steps: 30,
-    style: "淡々とした話し方。",
-    cfgScaleText: 0,
-    cfgScaleCaption: 2,
-    sample: "前のセリフ。",
-    sampleStyle: "前の話し方。",
-  };
-  const draft = new DesignDraft({ current });
-  assert.equal(draft.caption, "低い声。");
-  assert.deepEqual(draft.settings, {
-    speed: 1.1,
-    name: "メリッサの声",
-    style: "淡々とした話し方。",
-    v5Steps: 30,
-    cfgScaleText: 0,
-  });
-  // A remake starts from v5's line, not the one saved.
+  assert.equal(draft.voice.cfgScaleText, undefined);
+  assert.equal(draft.voice.cfgScaleSpeaker, 0);
+  assert.equal(draft.voice.cfgScaleStyle, 2.5);
+  assert.equal(draft.voice.cfgScaleTag, 10);
+  // A cleared way of speaking sends none; a cleared line is the default.
+  draft.setBasic({ style: "", sample: " ", v5Steps: "" });
+  assert.equal(draft.voice.style, undefined);
+  assert.equal(draft.voice.v5Steps, undefined);
   assert.equal(draft.sample, IRODORI_V5_VOICE_CONFIRMATION);
-  const [a] = draft.newGroup(1).candidates;
-  Object.assign(a, { status: "done", wav: Buffer.from("A") });
-  draft.select("A");
-  draft.setBasic({
-    name: "メリッサの声",
-    style: "",
-    speed: "1.1",
-    v5Steps: "",
+  // v4 reads from 0.5 to 2, and switches the emotion boost.
+  const v4 = new DesignDraft({ kind: "v4" });
+  v4.setBasic({ speed: "1.8" });
+  assert.equal(v4.voice.speed, 1.8);
+  assert.throws(() => v4.setBasic({ speed: "2.5" }), /0.5〜2/);
+  assert.throws(() => v4.setBasic({ sample: "<b>" }), /< と >/);
+  v4.setAdvanced({ cfgScaleCaption: "3", emotionBoost: "on" });
+  assert.equal(v4.voice.cfgScaleCaption, 3);
+  assert.equal(v4.voice.emotionBoost, true);
+  v4.setAdvanced({ emotionBoost: "off" });
+  assert.equal("emotionBoost" in v4.voice, false);
+});
+
+test("v5 hears a changed description without the reference and with the same seed; other fields keep it", () => {
+  const draft = new DesignDraft({ kind: "v5", current: saved(), from: "fix" });
+  assert.equal(draft.setBasic({ speed: "1", sample: "別の台詞。" }), true);
+  assert.equal(draft.voice.voiceId, "chat-old");
+  assert.equal(draft.referenceSample, "（演技：囁くように）前のセリフ。");
+  draft.setBasic({ caption: "高い声。" });
+  assert.equal(draft.voice.voiceId, "none");
+  assert.equal(draft.voice.seed, "7");
+  assert.equal(draft.referenceSample, undefined);
+  assert.equal(draft.line(), "別の台詞。");
+  // v4 keeps its reference whatever the description says.
+  const v4 = new DesignDraft({ kind: "v4", current: saved(), from: "fix" });
+  v4.setBasic({ caption: "高い声。" });
+  assert.equal(v4.voice.voiceId, "chat-old");
+});
+
+test("another candidate drops the reference and the seed; the one before comes back with its settings", () => {
+  const draft = new DesignDraft({ kind: "v5", current: saved(), from: "fix" });
+  assert.equal(draft.canGoBack(), false);
+  draft.adopt(Buffer.from("1"), draft.line());
+  draft.reroll();
+  assert.equal(draft.voice.voiceId, "none");
+  assert.notEqual(draft.voice.seed, "7");
+  const second = draft.voice.seed;
+  draft.adopt(Buffer.from("2"), draft.line());
+  assert.equal(draft.preview.number, 2);
+  draft.back();
+  assert.equal(draft.preview.number, 1);
+  assert.equal(draft.voice.voiceId, "chat-old");
+  assert.equal(draft.voice.seed, "7");
+  // Pressed again, the one after.
+  draft.back();
+  assert.equal(draft.preview.number, 2);
+  assert.equal(draft.voice.seed, second);
+  // After a preview failed, the one shown comes back as it was made.
+  draft.setBasic({ speed: "1.2" });
+  draft.failed = true;
+  draft.back();
+  assert.equal(draft.preview.number, 2);
+  assert.equal(draft.voice.speed, 1.1);
+  assert.equal(draft.failed, false);
+  // Without a description there is no other candidate.
+  const bare = new DesignDraft({
+    kind: "v4",
+    current: { ...saved(), caption: "" },
+    from: "fix",
   });
-  const voice = draft.registration();
+  assert.throws(() => bare.reroll(), /声の説明がありません/);
+});
+
+test("a voice picked is heard with its settings, reference and words; the name stays", () => {
+  const draft = new DesignDraft({
+    kind: "v5",
+    current: saved(),
+    from: "remake",
+  });
+  const other = {
+    ...saved(),
+    id: "other",
+    name: "ほかの声",
+    voiceId: "chat-other",
+    style: undefined,
+    sampleStyle: "明るく。",
+    sample: "ほかのセリフ。",
+    seed: "99",
+  };
+  delete other.style;
+  draft.useVoice(other);
+  assert.equal(draft.voice.voiceId, "chat-other");
+  assert.equal(draft.voice.seed, "99");
+  assert.equal(draft.voice.style, "明るく。");
+  assert.equal(draft.voice.name, "メリッサの声");
+  assert.equal(draft.sample, "ほかのセリフ。");
+  assert.equal(draft.referenceSample, "ほかのセリフ。");
+  draft.useReference("saved-voice");
+  assert.equal(draft.voice.voiceId, "saved-voice");
+  assert.equal(draft.referenceSample, undefined);
+  // v4 keeps its own line.
+  const v4 = new DesignDraft({ kind: "v4" });
+  v4.setCaption("低い声。");
+  v4.useVoice(other);
+  assert.equal(v4.sample, V4_SAMPLE);
+  assert.equal(v4.voice.name, undefined);
+});
+
+test("the registration is the preview shown, with the words its recording or reference says", () => {
+  const draft = new DesignDraft({ kind: "v5" });
+  assert.throws(() => draft.registration(), /声ができてから/);
+  draft.setCaption("低い声。");
+  draft.setBasic({ sample: "（演技：明るく）ようこそ。" });
+  draft.adopt(Buffer.from("1"), draft.line());
+  let voice = draft.registration();
   assert.equal(voice.voiceId, "none");
-  assert.equal(voice.seed, a.seed);
-  assert.equal(voice.sample, IRODORI_V5_VOICE_CONFIRMATION);
-  assert.equal(voice.sampleStyle, V5_SAMPLE_STYLE);
-  assert.equal(voice.style, undefined, "a cleared style is not carried");
-  assert.equal(voice.v5Steps, undefined);
-  assert.equal(voice.cfgScaleText, 0, "0 is kept as a value");
-  assert.equal(voice.cfgScaleCaption, 2, "what the screen does not show stays");
+  assert.equal(voice.sample, "（演技：明るく）ようこそ。");
+  assert.equal(voice.style, V5_SAMPLE_STYLE);
+  assert.equal(voice.sampleStyle, undefined);
   assert.equal(voice.id, undefined);
-});
-
-test("everyone's A comes before any B, and B stops at the budget (8 people, 5 s each)", async () => {
-  const clock = fakeClock();
-  const { scheduler, take } = fakeTts(clock);
-  const requests = [];
-  for (let n = 1; n <= 8; n++)
-    requests.push(scheduler.add(request(`PL${n}`, ["A", "B"])));
-  const order = [];
-  for (let n = 0; n < 12; n++) {
-    const job = await take(5000);
-    order.push(`${job.request.owner}-${job.candidate.label}`);
-  }
-  await flush();
-  assert.deepEqual(order, [
-    ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `PL${n}-A`),
-    ...[1, 2, 3, 4].map((n) => `PL${n}-B`),
-  ]);
-  for (const r of requests.slice(0, 4))
-    assert.deepEqual(statuses(r), ["done", "done"]);
-  for (const r of requests.slice(4)) {
-    assert.deepEqual(statuses(r), ["done", "skipped"]);
-    assert.equal(r.skipped, true);
-    assert.equal(r.active, false);
-  }
-});
-
-test("B starts after an A of 30 s, not after one of 35 s; an A past the budget is kept", async () => {
-  for (const [ms, expected] of [
-    [30000, ["done", "done"]],
-    [35000, ["done", "skipped"]],
-    [70000, ["done", "skipped"]],
-  ]) {
-    const clock = fakeClock();
-    const { scheduler, take, jobs } = fakeTts(clock);
-    const r = scheduler.add(request("PL1", ["A", "B"]));
-    await take(ms);
-    if (expected[1] === "done") await take(30000);
-    await flush();
-    assert.deepEqual(statuses(r), expected, `A took ${ms} ms`);
-    assert.equal(jobs.length, 0);
-  }
-});
-
-test("the estimate follows the wait: B waiting for others, and B waiting at the budget", async () => {
-  // A is done in 10 s, but another's A runs until 55 s: 55 + 10 > 60.
-  let clock = fakeClock();
-  let tts = fakeTts(clock);
-  let mine = tts.scheduler.add(request("PL1", ["A", "B"]));
-  const other = tts.scheduler.add(request("PL2", ["A"]));
-  await tts.take(10000);
-  await tts.take(45000);
-  await flush();
-  assert.deepEqual(statuses(mine), ["done", "skipped"]);
-  assert.deepEqual(statuses(other), ["done"]);
-  // B still waits in the line when the budget passes.
-  clock = fakeClock();
-  tts = fakeTts(clock);
-  mine = tts.scheduler.add(request("PL1", ["A", "B"]));
-  tts.scheduler.add(request("PL2", ["A"]));
-  await tts.take(10000);
-  await flush();
-  const long = tts.jobs.shift();
-  long.onStart();
-  clock.advance(55000);
-  assert.deepEqual(statuses(mine), ["done", "skipped"]);
-  long.resolve(Buffer.from("x"));
-  await flush();
-  assert.equal(tts.jobs.length, 0, "B was never sent");
-  // B handed to the TTS but held behind live lines until the estimate no
-  // longer fits: it is skipped when its synthesis would start.
-  clock = fakeClock();
-  tts = fakeTts(clock);
-  mine = tts.scheduler.add(request("PL1", ["A", "B"]));
-  await tts.take(20000);
-  await flush();
-  const held = tts.jobs.shift();
-  clock.advance(25000);
-  assert.throws(() => held.onStart(), /見送り/);
-  held.reject(new Error("skipped"));
-  await flush();
-  assert.deepEqual(statuses(mine), ["done", "skipped"]);
-});
-
-test("a B started in time is kept past the budget; only C is skipped", async () => {
-  const clock = fakeClock();
-  const { scheduler, take, jobs } = fakeTts(clock);
-  const r = scheduler.add(request("PL1", ["A", "B", "C"]));
-  await take(10000);
-  await take(55000);
-  await flush();
-  assert.deepEqual(statuses(r), ["done", "done", "skipped"]);
-  assert.equal(jobs.length, 0);
-});
-
-test("one candidate asked is one made; another asked later is a request of its own", async () => {
-  const clock = fakeClock();
-  const { scheduler, take, jobs } = fakeTts(clock);
-  const first = scheduler.add(request("PL1", ["A"]));
-  const a = (await take(70000)).candidate;
-  await flush();
-  assert.equal(jobs.length, 0, "nothing more without asking");
-  assert.equal(first.active, false);
-  // Asked after the budget, the added one is still made: it is its request's
-  // first.
-  const added = scheduler.add(request("PL1", ["B"]));
-  await take(40000);
-  await flush();
-  assert.deepEqual(statuses(added), ["done"]);
-  assert.equal(a.status, "done", "the first candidate stays");
-  assert.ok(a.wav);
-});
-
-test("stopping keeps what is done, aborts the one being made and drops its late result; others go on", async () => {
-  const clock = fakeClock();
-  const { scheduler, take, jobs } = fakeTts(clock);
-  const mine = scheduler.add(request("PL1", ["A", "B", "C"]));
-  const other = scheduler.add(request("PL2", ["A", "B"]));
-  await take(5000);
-  await take(5000);
-  await flush();
-  // PL1's B is being made when PL1 chooses A.
-  const b = jobs.shift();
-  b.onStart();
-  scheduler.stop(mine);
-  assert.equal(b.signal.aborted, true);
-  b.resolve(Buffer.from("late"));
-  await flush();
-  assert.deepEqual(statuses(mine), ["done", "stopped", "stopped"]);
-  assert.equal(mine.candidates[1].wav, undefined, "the late WAV is dropped");
-  await take(5000);
-  await flush();
-  assert.deepEqual(statuses(other), ["done", "done"]);
-  assert.equal(jobs.length, 0, "C never started");
+  // A voice fixed keeps its reference and the reference's words.
+  const fixed = new DesignDraft({ kind: "v5", current: saved(), from: "fix" });
+  fixed.setBasic({ sample: "試しの台詞。", speed: "0.9" });
+  fixed.adopt(Buffer.from("1"), fixed.line());
+  voice = fixed.registration();
+  assert.equal(voice.voiceId, "chat-old");
+  assert.equal(voice.speed, 0.9);
+  assert.equal(voice.sample, "（演技：囁くように）前のセリフ。");
+  // A saved reference picked keeps the line it was heard with.
+  fixed.useReference("saved-voice");
+  fixed.adopt(Buffer.from("2"), fixed.line());
+  assert.equal(fixed.registration().sample, "試しの台詞。");
+  // A preview that failed is not registered.
+  fixed.failed = true;
+  assert.throws(() => fixed.registration(), /声ができてから/);
 });
