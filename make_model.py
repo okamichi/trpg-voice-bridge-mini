@@ -1,12 +1,14 @@
-"""Makes a fine-tune of the model TRPG Voice Bridge Mini carries, Irodori-TTS-v4.1-Small, into a GGUF file in Mini's
-folder: Irodori-TTS-v4.1-Anime or Irodori-TTS-v4.1-Small-Yomi.
+"""Makes a fine-tune of Irodori-TTS-v4.1-Small, the model TRPG Voice Bridge Mini carried before Irodori-TTS v5, into
+a GGUF file in Mini's folder: Irodori-TTS-v4.1-Anime or Irodori-TTS-v4.1-Small-Yomi.
 
 make-model.sh (macOS) and make-model.bat (Windows) fetch uv into work/ and run this file with a Python that uv installs
 there. It asks which model to make unless --model names it, installs the four Python packages the conversion needs,
 fetches the checkpoint, converts it to an F32 GGUF file and quantizes that with Mini's speech. The codec and the
-official runtime's defaults, which the fine-tunes share with Irodori-TTS-v4.1-Small, come from the Small model Mini
-carries, so neither PyTorch nor the codec's weights are fetched. Everything but the result goes into work/. The
-launcher removes work/ once the file is made; after a failure it stays, and running again resumes.
+official runtime's defaults, which the fine-tunes share with Irodori-TTS-v4.1-Small, come from the Small model, so
+neither PyTorch nor the codec's weights are fetched: the file a Mini before v5 carries, or else speech.cpp's
+irodori-tts:q4_k, the same file, which Mini's speech fetches into models/ when it is not there yet. Everything else
+but the result goes into work/. The launcher removes work/ once the file is made; after a failure it stays, and
+running again resumes.
 
 usage: make_model.py [--model anime|yomi] [--type q4_k|q5_k|q6_k|q8_0|f16] [--keep-work]
 """
@@ -28,9 +30,11 @@ WORK = ROOT / "work"
 UV = WORK / "uv" / f"uv{EXE}"
 CURL = Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe") if WINDOWS else Path("/usr/bin/curl")
 
-# The model Mini carries (Mini's mini/model.mjs).
+# The model Mini carried before v5 (Mini's mini/model.mjs), which speech.cpp's catalog holds as "choice": the same
+# file, fetched with speech pull when a Mini carries v5.
 SMALL = {"file": "Irodori-TTS-859M-v4.1-Q4_K.gguf", "size": 859871072,
-         "sha256": "a1c174f4552817e84dd6a2a020bc3d0589fd7f30d0c3db53ad04a1e69fb5dbfd"}
+         "sha256": "a1c174f4552817e84dd6a2a020bc3d0589fd7f30d0c3db53ad04a1e69fb5dbfd",
+         "choice": "irodori-tts:q4_k"}
 # The models this makes: the repository and revision of each, the word for it in the GGUF file's name, and the files
 # the conversion reads, each with its size and SHA-256.
 TOKENIZER = {"tokenizer/tokenizer.json": (6718495, "6a0734cf21c802169defaffe719bc2ef12bb9d0be37e54b61ed27aa89394723d"),
@@ -71,7 +75,8 @@ pyyaml==6.0.3 \\
     --hash=sha256:bdb2c67c6c1390b63c6ff89f210c8fd09d9a1217a465701eac7316313c915e4c
 """
 TYPES = ("q4_k", "q5_k", "q6_k", "q8_0", "f16")
-# Free space a run from nothing takes at its peak: the checkpoint, the F32 file, the result and Python.
+# Free space a run from nothing takes at its peak: the checkpoint, the F32 file, the result and Python. The Small
+# model, when it is fetched, comes on top.
 NEEDED_BYTES = 9e9
 
 
@@ -457,16 +462,47 @@ def only_gguf(folder):
 
 
 def mini():
-    """Mini's speech and Small model: in the package's folder, or in the source tree after npm run package:speech and
-    npm run package:model."""
-    for speech, small in ((ROOT / "runtime" / "speech" / f"speech{EXE}", ROOT / "runtime" / "models" / SMALL["file"]),
-                          (ROOT / ".packaging" / "speech-runtime" / f"speech{EXE}",
-                           ROOT / ".packaging" / "model" / SMALL["file"])):
-        if speech.exists() and small.exists():
-            if small.stat().st_size != SMALL["size"] or sha256_of(small) != SMALL["sha256"]:
-                raise Failure(f"Miniの音声モデルが想定と違います（{small}）")
-            return speech, small
+    """Mini's speech, in the package's folder or in the source tree after npm run package:speech, and where the Small
+    model is: the file a Mini before v5 carries beside it, or else the one speech pull puts into models/, which is
+    not there until fetch_small() fetches it."""
+    for speech, carried in ((ROOT / "runtime" / "speech" / f"speech{EXE}", ROOT / "runtime" / "models" / SMALL["file"]),
+                            (ROOT / ".packaging" / "speech-runtime" / f"speech{EXE}",
+                             ROOT / ".packaging" / "model" / SMALL["file"])):
+        if speech.exists():
+            return speech, carried if carried.exists() else catalog_path(speech)
     raise Failure("TRPG Voice Bridge Miniのフォルダ（trpg-voice-bridge-miniがあるフォルダ）に置いて実行してください")
+
+
+def catalog_env():
+    """speech pull and speech models with Mini's models/, where Mini looks for a model named by --model."""
+    return dict(os.environ, SPEECH_MODEL_DIR=str(ROOT / "models"))
+
+
+def catalog_path(speech):
+    """Where speech pull puts the Small model, as speech.cpp's catalog says, once it is the file Mini carried."""
+    try:
+        listed = subprocess.run([str(speech), "models", "--json"], capture_output=True, text=True, encoding="utf-8",
+                                env=catalog_env())
+        catalog = json.loads(listed.stdout) if listed.returncode == 0 else {}
+    except (OSError, ValueError):
+        catalog = {}
+    name, kind = SMALL["choice"].split(":")
+    for model in catalog.get("models") or []:
+        if model.get("name") == name:
+            for file in model.get("files") or []:
+                if file.get("type") == kind and file.get("sha256") == SMALL["sha256"] and file.get("path"):
+                    return Path(file["path"])
+    raise Failure("speech.cppのモデルの一覧に、変換に使うIrodori-TTS-v4.1-Small（"
+                  f"{SMALL['choice']}）が見つかりませんでした")
+
+
+def fetch_small(speech, path):
+    """The Small model at path, fetched with Mini's speech when it is not there, and checked."""
+    if not path.exists():
+        run([speech, "pull", SMALL["choice"]], "Irodori-TTS-v4.1-Smallのダウンロード", env=catalog_env())
+    if not path.exists() or path.stat().st_size != SMALL["size"] or sha256_of(path) != SMALL["sha256"]:
+        raise Failure(f"Irodori-TTS-v4.1-Smallのファイルが想定と違います（{path}）")
+    return path
 
 
 def choose():
@@ -507,9 +543,12 @@ def main():
         raise Failure("make-model.sh（macOS）か make-model.bat（Windows）から実行してください")
     speech, small = mini()
     f32 = WORK / "out" / f"Irodori-TTS-859M-{name}-v4.1-F32.gguf"
+    # The Small model is read only to make the F32 file.
+    fetch = not f32.exists() and not small.exists()
+    needed = NEEDED_BYTES + (SMALL["size"] if fetch else 0)
     free = shutil.disk_usage(ROOT).free
-    if not f32.exists() and free < NEEDED_BYTES:
-        raise Failure(f"空き容量が足りません。{ROOT} のあるドライブに {gb(NEEDED_BYTES)} 以上の空きが要ります（今は {gb(free)}）")
+    if not f32.exists() and free < needed:
+        raise Failure(f"空き容量が足りません。{ROOT} のあるドライブに {gb(needed)} 以上の空きが要ります（今は {gb(free)}）")
 
     print(f"{name}版のモデル（{args.type}）を作ります。作業ファイルは {WORK} に置きます。", flush=True)
     tmp = WORK / "tmp"
@@ -532,12 +571,15 @@ def main():
             "パッケージのインストール", env=env)
         stamp.write_text(REQUIREMENTS, "utf-8")
 
-    total = sum(check[0] for check in model["files"].values())
-    print(f"2/4 {name}版のチェックポイントをダウンロードします（{gb(total)}）", flush=True)
+    total = sum(check[0] for check in model["files"].values()) + (SMALL["size"] if fetch else 0)
+    print(f"2/4 {name}版のチェックポイント{'と、変換に使うIrodori-TTS-v4.1-Small' if fetch else ''}をダウンロードします"
+          f"（{gb(total)}）", flush=True)
     checkpoint = WORK / key
     for file, (size, sha256) in model["files"].items():
         download(f"https://huggingface.co/{model['repository']}/resolve/{model['revision']}/{file}",
                  checkpoint / file, size, sha256)
+    if not f32.exists():
+        small = fetch_small(speech, small)
 
     print("3/4 F32のGGUFに変換します", flush=True)
     if not f32.exists():

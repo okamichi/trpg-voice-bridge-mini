@@ -6,10 +6,14 @@
 #   GPU のない環境や重いマシンには LLM assist を勧めない。
 #   ダウンロードした元モデルの保存先は、llama.cpp の LLAMA_CACHE で変えられる。
 #   llama-server の場所は LLAMA_SERVER で指定できる（未指定なら ./llama.cpp の中、次に PATH）。
+#   待ち受けるアドレスは LLAMA_HOST で変えられる（未指定なら 127.0.0.1 で、このパソコンからだけつなげる）。
+#   別のパソコンの Mini から使うときは LLAMA_HOST=0.0.0.0 ./start_llm_server.sh。
+#   パスワードはないので、家の中など信頼できるネットワークだけで使う。
 set -eu
 cd "$(dirname "$0")"
 QUANT="${1:-q8}"
 PORT="${2:-1234}"
+HOST="${LLAMA_HOST:-127.0.0.1}"
 LORA="models/bridge-gemma4-e2b-it-lora-v1.gguf"
 
 case "$QUANT" in
@@ -40,8 +44,18 @@ if [ ! -f "$LORA" ]; then
   exit 1
 fi
 
-echo "Mini は次のオプションを付けて起動してください: --assist-llm-endpoint http://127.0.0.1:${PORT}/v1"
+case "$HOST" in
+  127.0.0.1|localhost|::1)
+    echo "Mini は次のオプションを付けて起動してください: --assist-llm-endpoint http://127.0.0.1:${PORT}/v1" ;;
+  *)
+    case "$HOST" in
+      0.0.0.0|::) ADDRESS="（このパソコンのアドレス）" ;;
+      *) ADDRESS="$HOST" ;;
+    esac
+    echo "別のパソコンの Mini は、次のオプションを付けて起動してください: --assist-llm-endpoint http://${ADDRESS}:${PORT}/v1"
+    echo "パスワードなしで、同じネットワークの誰でも使えます。家の中など、信頼できるネットワークだけで使ってください。" ;;
+esac
 exec "$SERVER" -hf "$BASE" --no-mmproj --lora "$LORA" \
   -ngl 99 -c 4096 -np 1 -fa on --reasoning off --no-webui \
   --spec-type ngram-simple --spec-ngram-simple-size-n 2 --spec-ngram-simple-size-m 4 \
-  --host 127.0.0.1 --port "$PORT"
+  --host "$HOST" --port "$PORT"

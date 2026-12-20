@@ -20,6 +20,7 @@ data/
 dist/
 developments/
 /work/
+__pycache__/
 /Irodori-TTS-859M-*-v4.1-*.gguf
 /models/*
 # LLM assist の LoRA（Irodori v5 の演技タグ付け）とそのライセンス文だけはソースに含める

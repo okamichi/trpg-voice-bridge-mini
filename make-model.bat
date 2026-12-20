@@ -9,8 +9,8 @@ rem make-model.bat --model yomi
 rem 量子化 Q4_K以外のタイプの場合は：
 rem make-model.bat --type q8_0
 rem
-rem 生成したGGUFモデルの指定方法は次のように環境変数で設定する
-rem set TRPG_VOICE_BRIDGE_MINI_MODEL=.\Irodori-TTS-859M-Anime-v4.1-Q4_K.gguf
+rem 生成したGGUFモデルは、起動するときに --model で指定する
+rem trpg-voice-bridge-mini.exe --model .\Irodori-TTS-859M-Anime-v4.1-Q4_K.gguf
 rem npm start
 rem
 rem 日本語を正しく読むため、先頭で文字コードをUTF-8（65001）に切り替え、終わったら戻す。
