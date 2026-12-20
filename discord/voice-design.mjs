@@ -4,6 +4,7 @@ import { AUDIO_LIMIT, hasReferenceVoice } from "../src/provider.mjs";
 import {
   newVoiceSeed,
   V5_SAMPLE_STYLE,
+  VOICE_DESIGN_TIP,
   voiceConfirmation,
 } from "../src/voice-defaults.mjs";
 import { V5_SPEED, withoutLineStyle } from "../src/irodori-v5.mjs";
@@ -67,6 +68,22 @@ const DEFAULT_SAMPLE = "これからこの声でお話しします。";
 // Drama 3 takes a voice, a seed and the text, the description at its head.
 const drama = (s) => s.constraints?.family === "drama3";
 const v5 = (s) => Boolean(s.task.provider?.irodoriV5);
+// Whether a v5 field is one the model takes: DeNA's PDD distillations take
+// neither the step count nor the guidance's scales. Until the model is read,
+// every field is offered.
+const tunable =
+  (s) =>
+  ([key]) =>
+    !(key === "v5Steps" && s.constraints?.steps === false) &&
+    !(key.startsWith("cfgScale") && s.constraints?.cfg === false);
+// What a v5 model leaves out, for the message, or "" when it takes both.
+function untuned(s) {
+  const out = [
+    ...(s.constraints?.steps === false ? ["生成ステップ数"] : []),
+    ...(s.constraints?.cfg === false ? ["効き具合（CFG）"] : []),
+  ];
+  return out.length ? `このモデルでは、${out.join("と")}は使いません。` : "";
+}
 
 // The bot and Engine live in the same process. Only Discord UI events cross
 // the network; neither a public Bridge URL nor an interaction webhook is used.
@@ -130,7 +147,9 @@ export class VoiceDesign {
         content: `**${name}の声の設定** — 候補 ${s.candidate}\n声はそのままです。保存しても声は替わりません。\n${safe(s.notice)}\n声の名前：${safe(s.voice.name)}`,
         buttons: [
           button(this.id(s, "basic"), "基本設定", disabled),
-          button(this.id(s, "advanced"), "効き具合（CFG）", disabled),
+          ...(s.constraints?.cfg === false
+            ? []
+            : [button(this.id(s, "advanced"), "効き具合（CFG）", disabled)]),
         ],
         confirm: "この設定で保存",
       };
@@ -204,6 +223,7 @@ export class VoiceDesign {
       data.content += "\n感情ブースト：オン";
     if (s.constraints?.fixedSteps != null)
       data.content += "\nSmall-MF：4ステップ固定・CFGは使用しません。";
+    if (v5(s) && untuned(s)) data.content += `\n${untuned(s)}`;
     if (drama(s))
       data.content +=
         "\nDrama 3：速度・ステップ数・CFG・感情ブーストは使いません。";
@@ -485,7 +505,11 @@ export class VoiceDesign {
   }
   fields(s, kind) {
     const forms = s.mode
-      ? v5Forms[s.mode]
+      ? Object.fromEntries(
+          Object.entries(v5Forms[s.mode])
+            .map(([name, fields]) => [name, fields.filter(tunable(s))])
+            .filter(([, fields]) => fields.length),
+        )
       : { basic: this.basicFields(s), advanced: this.advancedFields(s) };
     check(Object.hasOwn(forms, kind), "未対応の操作です");
     return forms[kind];
@@ -499,51 +523,57 @@ export class VoiceDesign {
         source: "入力を編集",
         trial: "別のセリフで試す",
       }[kind],
-      components: this.fields(s, kind).map(([key, label, max_length]) =>
-        key === "emotionBoost"
-          ? {
-              type: 18,
-              label,
-              description:
-                "オンにすると演技や感情の指示が効きやすくなります。登録した声から少し離れることがあります。",
-              component: {
-                type: 3,
+      components: [
+        // What a voice is made from: the tip goes first, under Discord's notice.
+        ...(kind === "source" ? [{ type: 10, content: VOICE_DESIGN_TIP }] : []),
+        ...this.fields(s, kind).map(([key, label, max_length]) =>
+          key === "emotionBoost"
+            ? {
+                type: 18,
+                label,
+                description:
+                  "オンにすると演技や感情の指示が効きやすくなります。登録した声から少し離れることがあります。",
+                component: {
+                  type: 3,
+                  custom_id: key,
+                  options: [
+                    { label: "オフ", value: "off", default: !s.voice[key] },
+                    { label: "オン", value: "on", default: !!s.voice[key] },
+                  ],
+                },
+              }
+            : row({
+                type: 4,
                 custom_id: key,
-                options: [
-                  { label: "オフ", value: "off", default: !s.voice[key] },
-                  { label: "オン", value: "on", default: !!s.voice[key] },
-                ],
-              },
-            }
-          : row({
-              type: 4,
-              custom_id: key,
-              label,
-              style:
-                ["caption", "style", "sampleStyle", "trialText"].includes(
-                  key,
-                ) ||
-                (s.mode && key === "sample")
-                  ? 2
-                  : 1,
-              // A voice made from its description needs one.
-              required:
-                !key.startsWith("cfg") &&
-                key !== "style" &&
-                key !== "sampleStyle" &&
-                !(s.mode && key === "sample") &&
-                (key !== "caption" || s.mode === "reference"),
-              max_length,
-              value: String(
-                key === "trialText"
-                  ? (s.trialText ?? "")
-                  : key === "sample"
-                    ? s.sample
-                    : (s.voice[key] ??
-                      (key === "v5Steps" ? (s.task.provider.steps ?? 40) : "")),
-              ),
-            }),
-      ),
+                label,
+                style:
+                  ["caption", "style", "sampleStyle", "trialText"].includes(
+                    key,
+                  ) ||
+                  (s.mode && key === "sample")
+                    ? 2
+                    : 1,
+                // A voice made from its description needs one.
+                required:
+                  !key.startsWith("cfg") &&
+                  key !== "style" &&
+                  key !== "sampleStyle" &&
+                  !(s.mode && key === "sample") &&
+                  (key !== "caption" || s.mode === "reference"),
+                max_length,
+                value: String(
+                  key === "trialText"
+                    ? (s.trialText ?? "")
+                    : key === "sample"
+                      ? s.sample
+                      : (s.voice[key] ??
+                        (key === "v5Steps"
+                          ? (s.task.provider.steps ?? 40)
+                          : "")),
+                ),
+              }),
+        ),
+      ],
     };
   }
   edit(s, interaction, kind) {

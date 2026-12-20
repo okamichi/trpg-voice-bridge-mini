@@ -9,6 +9,7 @@ import { AUDIO_LIMIT, hasReferenceVoice } from "./provider.mjs";
 import { currentVoiceConstraints } from "./voice-constraints.mjs";
 import {
   NEW_VOICE_DEFAULTS,
+  V5_SAMPLE_STYLE,
   newVoiceSeed,
   remakeVoice,
   voiceConfirmation,
@@ -30,6 +31,18 @@ const running = (job) =>
   job &&
   ["queued", "generating", "designing", "registering"].includes(job.status);
 
+// The words a reference registered says: the line it was heard with. Drama 3
+// reads them beside the recording; v5 is not given what it would read as a
+// tag or a break.
+export function referenceTranscript(sample, irodoriV5) {
+  return irodoriV5
+    ? sample?.replace(
+        /[<>\r\n\t]/g,
+        (c) => ({ "<": "「", ">": "」" })[c] ?? " ",
+      )
+    : sample;
+}
+
 export class ChatVoices {
   constructor(engine) {
     this.engine = engine;
@@ -40,6 +53,10 @@ export class ChatVoices {
     // Names someone is designing a voice for in Bridge Mini's conversation,
     // by character ID: no other registration starts for them meanwhile.
     this.reservations = new Map();
+    // speakingStyle(caption, line, signal), when Bridge Mini has an LLM for
+    // it, gives the way of speaking a v5 voice registered from a chat
+    // command is made with, or nothing for the default.
+    this.speakingStyle = null;
   }
   reserve(characterId, holder) {
     check(
@@ -166,6 +183,13 @@ export class ChatVoices {
                   `${character.displayName.slice(0, 150)}の声 ${stamp} ${job.id.slice(0, 8)}`,
                 caption: command.caption,
               };
+              // A v5 voice is made and read with one way of speaking: the
+              // one it has, or the default. One registered at once has it
+              // written for its description instead (run()).
+              if (engine.config.provider.irodoriV5) {
+                voice.style ??= voice.sampleStyle ?? V5_SAMPLE_STYLE;
+                delete voice.sampleStyle;
+              }
               voiceSchema(voice);
             }
           } catch (error) {
@@ -230,13 +254,12 @@ export class ChatVoices {
       ...(job.reason ? { reason: job.reason } : {}),
     };
   }
-  // Starts a voice design that no chat command asked for: Bridge Mini opens the
-  // Discord form from a slash command. The caller's designer is used whether
+  // Starts a voice design that no chat command asked for: Bridge Mini
+  // registers what its design heard. The caller's designer is used whether
   // or not designs for chat commands are enabled. Throws when it cannot start.
-  // mode, for v5, is the form the design opens with: "reference" makes the
-  // voice's reference from its description, "settings" changes the rest.
-  // reservation is the holder that reserved the name, if one did. done
-  // settles when the registration has ended, however it ended.
+  // mode is the form Bridge's design opens with, for v5. reservation is the
+  // holder that reserved the name, if one did. done settles when the
+  // registration has ended, however it ended.
   design(character, designer, { caption = "", base, mode, reservation } = {}) {
     const { engine, store, records } = this;
     check(!this.closed, "アプリ終了中です", 503);
@@ -340,6 +363,18 @@ export class ChatVoices {
             )
           ).family,
         );
+      // A v5 voice registered at once is made with the way of speaking it is
+      // read with, written for its description: the one it had may name
+      // another voice's age or sex. Without one from the LLM, the default.
+      if (!task.designer && task.provider.irodoriV5) {
+        this.valid(task);
+        task.voice.style =
+          (await this.speakingStyle?.(
+            task.voice.caption,
+            task.voice.sample,
+            task.controller.signal,
+          )) || V5_SAMPLE_STYLE;
+      }
       this.valid(task);
       const wav = task.designer
         ? await task.designer.run(task, () => this.valid(task))
@@ -373,14 +408,10 @@ export class ChatVoices {
           provider: task.provider,
           voiceId: task.referenceId,
           wav,
-          // What was heard is the voice's line, spoken: Drama 3 reads these
-          // words beside the recording.
-          transcript: task.provider.irodoriV5
-            ? task.voice.sample?.replace(
-                /[<>\r\n\t]/g,
-                (c) => ({ "<": "「", ">": "」" })[c] ?? " ",
-              )
-            : task.voice.sample,
+          transcript: referenceTranscript(
+            task.voice.sample,
+            task.provider.irodoriV5,
+          ),
           wait: true,
           signal: task.controller.signal,
           before: () => {

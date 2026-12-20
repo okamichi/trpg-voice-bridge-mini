@@ -202,44 +202,67 @@ function speechRequest(text, v, deliveryCaptionMode, model) {
   return { body, lead: drama ? dramaCue(caption) : "" };
 }
 
+// The decoder Mini asks of a v5 model that offers DeNA's distilled ones, as
+// the PDD distillations do: it sounds as the codec's own does (speech.cpp's
+// page for Irodori-TTS) and made Mini's lines about 1.4 times as fast.
+export const V5_CODEC_DECODER = "w768-48k";
+
 function irodoriV5Payload(
   text,
   voice,
   provider,
-  { referencePath, fixedSeed, assisted } = {},
+  { referencePath, fixedSeed, assisted, model } = {},
 ) {
   voiceSchema(voice);
   const delivery = irodoriV5Delivery(text);
   // The LLM's tagged line replaces only the input; the style stays as before.
   const input = assisted ?? delivery.input;
-  const styleCaption = delivery.styleCaption || voice.style;
+  // A voice saved before its two ways of speaking became one reads with the
+  // one it was made with when it has no other.
+  const styleCaption =
+    delivery.styleCaption || (voice.style ?? voice.sampleStyle);
   const hasReference =
     Boolean(referencePath) || hasReferenceVoice(voice.voiceId);
+  // A line is read with the voice's seed, a reference or none: a seed of its
+  // own for each line made some lines of a voice another voice. A voice with
+  // a reference can still ask for that, but for the designer, whose lines
+  // are all read with the candidate's seed.
+  const randomSeed = hasReference && !fixedSeed && voice.seedRandom === true;
   if (provider.type === "speech") {
+    // speech.cpp refuses an option its model does not take: DeNA's PDD
+    // distillations of v5 take neither the steps nor the guidance's scales,
+    // whatever --steps says.
+    const tuned = (name, value) =>
+      model?.speech.options?.some((o) => o.name === name) ? value : undefined;
+    const decoders = model?.speech.options?.find(
+      (o) => o.name === "codec_decoder",
+    )?.choices;
     return JSON.stringify({
       input,
       voice: hasReference ? voice.voiceId : "none",
       response_format: "wav",
-      steps: voice.v5Steps ?? provider.steps ?? 40,
+      // Every voice is read in the steps of the launch: a voice's own saved
+      // steps are no longer read.
+      steps: tuned("steps", provider.steps ?? 40),
       speed: v5Speed(voice.speed),
-      seed:
-        fixedSeed || !hasReference
-          ? Number(BigInt(voice.seed) % (1n << 53n))
-          : undefined,
+      seed: randomSeed ? undefined : Number(BigInt(voice.seed) % (1n << 53n)),
       voice_caption: (!hasReference && voice.caption.trim()) || undefined,
       instructions: styleCaption || undefined,
-      cfg_scale_text: voice.cfgScaleText ?? undefined,
+      cfg_scale_text: tuned("cfg_scale_text", voice.cfgScaleText ?? undefined),
       cfg_scale_speaker: hasReference
-        ? (voice.cfgScaleSpeaker ?? undefined)
+        ? tuned("cfg_scale_speaker", voice.cfgScaleSpeaker ?? undefined)
         : undefined,
       cfg_scale_voice_caption:
         !hasReference && voice.caption.trim()
-          ? (voice.cfgScaleVoice ?? undefined)
+          ? tuned("cfg_scale_voice_caption", voice.cfgScaleVoice ?? undefined)
           : undefined,
       cfg_scale_instructions: styleCaption
-        ? (voice.cfgScaleStyle ?? undefined)
+        ? tuned("cfg_scale_instructions", voice.cfgScaleStyle ?? undefined)
         : undefined,
-      cfg_scale_tag: voice.cfgScaleTag ?? undefined,
+      cfg_scale_tag: tuned("cfg_scale_tag", voice.cfgScaleTag ?? undefined),
+      codec_decoder: decoders?.includes(V5_CODEC_DECODER)
+        ? V5_CODEC_DECODER
+        : undefined,
     });
   }
   return JSON.stringify({
@@ -249,8 +272,8 @@ function irodoriV5Payload(
     response_format: "wav",
     speed: v5Speed(voice.speed),
     irodori: {
-      seed: fixedSeed || !hasReference ? "__SEED__" : undefined,
-      num_steps: voice.v5Steps ?? provider.steps ?? 40,
+      seed: randomSeed ? undefined : "__SEED__",
+      num_steps: provider.steps ?? 40,
       cfg_scale_text: voice.cfgScaleText ?? undefined,
       cfg_scale_speaker: hasReference
         ? (voice.cfgScaleSpeaker ?? undefined)
@@ -273,7 +296,7 @@ function irodoriV5Payload(
 }
 
 export function payload(text, v, p, deliveryCaptionMode = "append", model) {
-  if (p.irodoriV5) return irodoriV5Payload(text, v, p);
+  if (p.irodoriV5) return irodoriV5Payload(text, v, p, { model });
   if (p.type === "speech") {
     const { body, lead } = speechRequest(text, v, deliveryCaptionMode, model);
     return JSON.stringify({ ...body, input: lead + body.input });
@@ -339,6 +362,7 @@ export async function synthesize(
     model,
     referencePath,
     fixedSeed,
+    referenceTranscript,
     assistFetch = fetch,
   } = {},
 ) {
@@ -348,15 +372,32 @@ export async function synthesize(
     ...(signal ? [signal] : []),
   ]);
   if (provider.type === "speech" && provider.irodoriV5 && referencePath) {
-    // A candidate has no saved voice ID until the user accepts it.
+    // A candidate has no saved voice ID until the user accepts it. It is
+    // given the words it says, as it will be when it is registered, for a
+    // line read with it to sound as it will in the game.
     const wav = await readFile(referencePath);
     const id =
-      "trial-" + createHash("sha256").update(wav).digest("hex").slice(0, 24);
+      "trial-" +
+      createHash("sha256")
+        .update(wav)
+        .update(`\0${referenceTranscript ?? ""}`)
+        .digest("hex")
+        .slice(0, 24);
     model ??= await speechModel(provider, fetchImpl, signal);
     if (!model.speech.voices.some((entry) => entry.name === id))
-      await uploadVoice(provider, id, wav, fetchImpl, signal);
+      await uploadVoice(
+        provider,
+        id,
+        wav,
+        fetchImpl,
+        signal,
+        referenceTranscript,
+      );
     voice = { ...voice, voiceId: id };
   }
+  // A v5 request to speech.cpp carries only the options its model lists.
+  if (provider.type === "speech" && provider.irodoriV5)
+    model ??= await speechModel(provider, fetchImpl, signal);
   if (provider.type === "speech" && !provider.irodoriV5) {
     model ??= await speechModel(provider, fetchImpl, signal);
     return synthesizeSpeech(text, voice, provider, {
@@ -385,6 +426,7 @@ export async function synthesize(
           referencePath,
           fixedSeed,
           assisted,
+          model,
         })
       : payload(text, voice, provider, deliveryCaptionMode),
     signal: AbortSignal.any([

@@ -6,6 +6,9 @@ rem   元モデルは q8 が Q8_0（約5GB）、q4 が Q4_K_M（約3.1GB）。q4
 rem   GPU のない環境や重いマシンには LLM assist を勧めない。
 rem   ダウンロードした元モデルの保存先は、llama.cpp の LLAMA_CACHE で変えられる。
 rem   llama-server.exe の場所は LLAMA_SERVER で指定できる（未指定なら .\llama.cpp の中、次に PATH）。
+rem   待ち受けるアドレスは LLAMA_HOST で変えられる（未指定なら 127.0.0.1 で、このパソコンからだけつなげる）。
+rem   別のパソコンの Mini から使うときは、set LLAMA_HOST=0.0.0.0 としてから起動する。
+rem   パスワードはないので、家の中など信頼できるネットワークだけで使う。
 setlocal
 chcp 65001 > nul
 cd /d "%~dp0"
@@ -13,6 +16,8 @@ set "QUANT=%~1"
 if "%QUANT%"=="" set "QUANT=q8"
 set "PORT=%~2"
 if "%PORT%"=="" set "PORT=1234"
+set "HOST=%LLAMA_HOST%"
+if "%HOST%"=="" set "HOST=127.0.0.1"
 set "LORA=models\bridge-gemma4-e2b-it-lora-v1.gguf"
 
 if /i "%QUANT%"=="q8" (
@@ -41,5 +46,12 @@ if not exist "%LORA%" (
   exit /b 1
 )
 
-echo Mini は次のオプションを付けて起動してください: --assist-llm-endpoint http://127.0.0.1:%PORT%/v1
-"%SERVER%" -hf %BASE% --no-mmproj --lora "%LORA%" -ngl 99 -c 4096 -np 1 -fa on --reasoning off --no-webui --spec-type ngram-simple --spec-ngram-simple-size-n 2 --spec-ngram-simple-size-m 4 --host 127.0.0.1 --port %PORT%
+set "OPEN=1"
+if /i "%HOST%"=="127.0.0.1" set "OPEN="
+if /i "%HOST%"=="localhost" set "OPEN="
+set "ADDRESS=%HOST%"
+if "%HOST%"=="0.0.0.0" set "ADDRESS=（このパソコンのアドレス）"
+if not defined OPEN echo Mini は次のオプションを付けて起動してください: --assist-llm-endpoint http://127.0.0.1:%PORT%/v1
+if defined OPEN echo 別のパソコンの Mini は、次のオプションを付けて起動してください: --assist-llm-endpoint http://%ADDRESS%:%PORT%/v1
+if defined OPEN echo パスワードなしで、同じネットワークの誰でも使えます。家の中など、信頼できるネットワークだけで使ってください。
+"%SERVER%" -hf %BASE% --no-mmproj --lora "%LORA%" -ngl 99 -c 4096 -np 1 -fa on --reasoning off --no-webui --spec-type ngram-simple --spec-ngram-simple-size-n 2 --spec-ngram-simple-size-m 4 --host %HOST% --port %PORT%

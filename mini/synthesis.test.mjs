@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MINI_STEPS } from "./model.mjs";
+import { V4_STEPS } from "./model.mjs";
 import { joinShortSentences, sentences, shapeSynthesis } from "./synthesis.mjs";
 
 const URL_ = "http://127.0.0.1:18088/v1/audio/speech";
@@ -96,7 +96,7 @@ test("a short line in a reference voice is measured once, then spoken at that le
   assert.equal(line.input, "……待って、誰か来る。");
   assert.equal(line.instructions, "落ち着いた声");
   assert.equal(line.voice, "chat-1");
-  assert.equal(line.steps, MINI_STEPS);
+  assert.equal(line.steps, V4_STEPS);
   assert.equal(line.seconds, 1);
   assert.equal(line.cfg_scale_speaker, 5);
 });
@@ -111,7 +111,7 @@ test("a longer line is sent once, with its short sentences joined and no length 
       [
         `……待って、${long.slice(0, -1)}、誰か来る。`,
         "chat-1",
-        MINI_STEPS,
+        V4_STEPS,
         undefined,
       ],
     ],
@@ -138,8 +138,8 @@ test("plain voices and lines with a length given are neither joined nor measured
   assert.deepEqual(
     requests.map((r) => [r.input, r.voice, r.steps, r.seconds]),
     [
-      ["……待って。誰か来る。", "none", MINI_STEPS, undefined],
-      ["……待って。誰か来る。", "chat-1", MINI_STEPS, 2],
+      ["……待って。誰か来る。", "none", V4_STEPS, undefined],
+      ["……待って。誰か来る。", "chat-1", V4_STEPS, 2],
     ],
   );
 });

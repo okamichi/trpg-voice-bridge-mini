@@ -1,33 +1,46 @@
-// The voice designer's rules, apart from Discord: how a description is made
-// from choices, how a reading setting is changed and checked, what a
-// candidate and the voice registered from it hold, and in what order the
-// candidates of everyone designing at once are generated. Nothing here asks
-// an LLM: the guided mode works with the TTS alone.
+// The voice designer's rules, apart from Discord: what a voice is made from
+// and heard with, how the values of a form are read and checked, how a
+// description is made from choices, and what the voice registered from a
+// preview holds. Nothing here asks an LLM: the design works with the TTS
+// alone.
 import { randomUUID } from "node:crypto";
-import { check, sampleText, voiceSchema } from "./contracts.mjs";
-import { V5_SPEED, v5Speed } from "./irodori-v5.mjs";
+import { check, hash, sampleText, voiceSchema } from "./contracts.mjs";
+import { V5_SPEED, withoutLineStyle } from "./irodori-v5.mjs";
+import { hasReferenceVoice } from "./provider.mjs";
 import {
+  DRAMA_VOICE_CONFIRMATION,
   IRODORI_V5_VOICE_CONFIRMATION,
   NEW_VOICE_DEFAULTS,
   V5_SAMPLE_STYLE,
   newVoiceSeed,
-  remakeVoice,
 } from "./voice-defaults.mjs";
 
 export const DESIGNER = Object.freeze({
-  // Designs open at once in one Mini, the forms of /bridge voice included.
+  // Designs open at once in one Mini.
   slots: 8,
   // A design ends this long after its owner's last accepted operation.
   ttlMs: 10 * 60000,
-  // N: a request's candidates after the first start only within this time.
-  budgetMs: 60000,
-  defaultCount: 2,
-  maxCount: 3,
-  speedStep: 0.05,
-  // Earlier states kept for 前に戻す.
-  historyKept: 10,
 });
-export const LABELS = ["A", "B", "C"];
+
+// What a design offers follows the model: "v5" for Irodori-TTS v5, "drama3"
+// for Drama 3 and "v4" for Irodori-TTS v4 and v4.1. family is the model's,
+// as voiceConstraints() gives it.
+export function designKind(family) {
+  if (family === "irodori-v5") return "v5";
+  return family === "drama3" ? "drama3" : "v4";
+}
+
+// The labels of the description and of the way of speaking. v5 is told who
+// speaks and how apart (voice_caption and instructions); v4 and Drama 3 are
+// told both in the description.
+export const CAPTION_LABELS = Object.freeze({
+  v5: "声の説明（誰の声か：年齢・性別・声の質）",
+  v4: "声の説明（誰の声か・どう話すか：年齢・性別・声の質・話し方）",
+  drama3: "声の説明（誰の声か・どう話すか：年齢・性別・声の質・話し方）",
+});
+export const STYLE_LABEL = "話し方（どう話すか：明るく、囁いて など）";
+export const CAPTION_EXAMPLE =
+  "例：透明感のある少し高めの声。柔らかく、芯がある。";
 
 // 選択肢から作る: a pitch, then a timbre, make the same sentence each time.
 export const VOICE_PITCHES = Object.freeze([
@@ -48,35 +61,23 @@ export function composeCaption(pitch, timbre) {
   return `${t.label}${p.words}声。`;
 }
 
-// 話し方を変える offers these for the voice's usual delivery (style).
-export const STYLE_PRESETS = Object.freeze([
-  { id: "calm", label: "落ち着いた", style: "落ち着いた自然な話し方。" },
-  { id: "bright", label: "明るく元気", style: "明るく元気な話し方。" },
-  { id: "gentle", label: "穏やかで優しい", style: "穏やかで優しい話し方。" },
-  { id: "flat", label: "淡々と", style: "淡々とした話し方。" },
-]);
-// The acting buttons put the v5 dictionary's cue before the line, for that
-// trial only.
-export const TRIAL_ACTS = Object.freeze([
-  { id: "joy", label: "喜び", cue: "（喜び）" },
-  { id: "anger", label: "怒り", cue: "（怒り）" },
-  { id: "sadness", label: "悲しみ", cue: "（悲しみ）" },
-  { id: "whisper", label: "囁き", cue: "（囁き）" },
-]);
-export function actedLine(act, line) {
-  const found = TRIAL_ACTS.find((a) => a.id === act);
-  check(found, "未対応の演技です");
-  return `${found.cue}${line}`;
-}
-// The lines 読み上げ設定 offers to try, before they are edited.
-export const NORMAL_TRIAL_LINE = "ようこそ。今日はどんなご用件でしょうか？";
+// 別のセリフ shows how acting is written, until a line is typed.
 export const ACTED_TRIAL_LINE =
   "門は閉まりました。（囁き）裏口へ。（通常）明朝またお越しください。";
+// The line a voice is heard with until another is typed. A v4 voice made
+// in the design starts from this one; a voice registered from the chat, and
+// every v5 and Drama 3 voice, from the confirmation of voice-defaults.mjs.
+export const V4_SAMPLE = "これからこの声でお話しします。";
+export function defaultSample(kind) {
+  if (kind === "v5") return IRODORI_V5_VOICE_CONFIRMATION;
+  return kind === "drama3" ? DRAMA_VOICE_CONFIRMATION : V4_SAMPLE;
+}
 
-// The same limits as the description of /bridge voice and its form.
-export function checkCaption(text) {
+// The same limits as the description of /bridge voice and its form. A voice
+// heard with a reference may be left without one.
+export function checkCaption(text, { required = true } = {}) {
   const caption = String(text ?? "").trim();
-  check(caption, "声の説明を入力してください");
+  if (required) check(caption, "声の説明を入力してください");
   check(
     caption.length <= 1000 && !/[<>\u0000]/.test(caption),
     "声の説明が不正です（1000文字以内、< と > は使えません）",
@@ -97,29 +98,6 @@ export function parseNumber(text) {
   if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
   return Number(value);
 }
-export const CFG_KEYS = Object.freeze([
-  "cfgScaleText",
-  "cfgScaleSpeaker",
-  "cfgScaleStyle",
-  "cfgScaleTag",
-]);
-export const CFG_LABELS = Object.freeze({
-  cfgScaleText: "本文CFG",
-  cfgScaleSpeaker: "参照音声CFG",
-  cfgScaleStyle: "発言全体の演技CFG",
-  cfgScaleTag: "文中のタグCFG",
-  cfgScaleVoice: "声の説明CFG",
-});
-// What 読み上げ設定 shows and saves. A key left out takes the default: the
-// launch setting for the steps, the TTS's own for a CFG.
-export const READING_KEYS = Object.freeze([
-  "name",
-  "style",
-  "speed",
-  "v5Steps",
-  ...CFG_KEYS,
-]);
-const blank = (value) => value === undefined || value === null;
 // A CFG: blank (the TTS's default) or 0 to 10. 0 is a value, not blank.
 export function parseCfg(text, label) {
   if (!String(text ?? "").trim()) return null;
@@ -130,518 +108,289 @@ export function parseCfg(text, label) {
   );
   return value;
 }
-
-// Speed moves in steps of 0.05 within v5's range; a step past either end
-// is refused.
-export function stepSpeed(speed, direction) {
-  if (direction === "reset") return 1;
-  const from = v5Speed(speed);
-  const next =
-    Math.round(
-      (from + (direction === "up" ? 1 : -1) * DESIGNER.speedStep) * 100,
-    ) / 100;
-  check(
-    next >= V5_SPEED.min && next <= V5_SPEED.max,
-    `話す速度は${V5_SPEED.min}〜${V5_SPEED.max}です。これ以上は変えられません`,
-  );
-  return next;
+// The scales 詳細設定 offers, in its order. v5 has one for each thing it is
+// told; v4 one each for the text, the description and the reference.
+export const CFG_FIELDS = Object.freeze({
+  v5: Object.freeze([
+    ["cfgScaleVoice", "声の説明CFG"],
+    ["cfgScaleText", "本文CFG"],
+    ["cfgScaleSpeaker", "参照音声CFG"],
+    ["cfgScaleStyle", "発言全体の演技CFG"],
+    ["cfgScaleTag", "文中のタグCFG"],
+  ]),
+  v4: Object.freeze([
+    ["cfgScaleText", "テキストCFG"],
+    ["cfgScaleCaption", "説明CFG"],
+    ["cfgScaleSpeaker", "参照音声CFG"],
+  ]),
+});
+// The speeds a voice of each kind is read at. v5 cuts a line's end above
+// 1.2; v4 takes what a voice holds.
+export function speedRange(kind) {
+  return kind === "v5" ? V5_SPEED : { min: 0.5, max: 2 };
 }
-export const canStepSpeed = (speed, direction) => {
-  try {
-    stepSpeed(speed, direction);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-// The reading settings a design starts from: a voice made again keeps its
-// own, a new one has Mini's defaults.
-export function readingSettings(current) {
-  const settings = {
-    speed: v5Speed(current?.speed ?? NEW_VOICE_DEFAULTS.speed),
-  };
-  for (const key of READING_KEYS)
-    if (key !== "speed" && !blank(current?.[key])) settings[key] = current[key];
-  return settings;
-}
-// 基本設定: the name, the usual delivery, the speed and the steps. Throws,
-// leaving the settings as they were, for a value out of range.
-export function readBasic(settings, { name, style, speed, v5Steps }) {
-  const next = structuredClone(settings);
-  name = String(name ?? "").trim();
-  if (!name) delete next.name;
-  else {
-    check(
-      name.length <= 200 && !/[\u0000-\u001f\u007f]/.test(name),
-      "声の名前は200文字以内です",
-    );
-    next.name = name;
-  }
-  style = String(style ?? "").trim();
-  if (!style) delete next.style;
-  else {
-    check([...style].length <= 200, "普段の話し方は200文字以内です");
-    next.style = style;
-  }
-  const rate = parseNumber(speed);
-  check(
-    rate !== null && rate >= V5_SPEED.min && rate <= V5_SPEED.max,
-    `話す速度は${V5_SPEED.min}〜${V5_SPEED.max}で指定してください`,
-  );
-  next.speed = rate;
-  if (!String(v5Steps ?? "").trim()) delete next.v5Steps;
-  else {
-    const steps = parseNumber(v5Steps);
-    check(
-      Number.isInteger(steps) && steps >= 1 && steps <= 100,
-      "生成ステップ数は空欄または1〜100の整数で指定してください",
-    );
-    next.v5Steps = steps;
-  }
-  return next;
-}
-// 詳細設定 of 読み上げ設定: the four CFG scales.
-export function readAdvanced(settings, fields) {
-  const next = structuredClone(settings);
-  for (const key of CFG_KEYS) {
-    const value = parseCfg(fields[key], CFG_LABELS[key]);
-    if (value === null) delete next[key];
-    else next[key] = value;
-  }
-  return next;
-}
-// 詳細設定 of the design: the seed of candidate A and the description's CFG.
-export function readDesignAdvanced({ seed, cfgScaleVoice }) {
-  const digits = String(seed ?? "")
-    .normalize("NFKC")
+const oneLine = (text) =>
+  String(text ?? "")
+    .replace(/\s+/g, " ")
     .trim();
-  check(
-    !digits ||
-      (/^\d{1,19}$/.test(digits) && BigInt(digits) <= 9223372036854775807n),
-    "seedは空欄または0〜9223372036854775807の整数で指定してください",
-  );
-  return {
-    seed: digits ? String(BigInt(digits)) : null,
-    cfgScaleVoice: parseCfg(cfgScaleVoice, CFG_LABELS.cfgScaleVoice),
-  };
-}
-const sameSettings = (a, b) =>
-  READING_KEYS.every((key) => (a[key] ?? null) === (b[key] ?? null));
 
 // The preview's voice ID: a voice heard only in the design, never saved.
 const PREVIEW_ID = "voice-designer";
 
-// One person's design: what candidates are made from, the groups made, the
-// candidate chosen with its reading settings and the states before them.
-// A candidate holds what it was made from and, once made, its WAV: the voice
-// registered is that WAV, with these words, never generated again.
+// One person's design: the voice as it is now, the preview made from it,
+// the preview before that and a line tried with the preview. A preview holds
+// what it was made from and its WAV: the voice registered is that WAV, with
+// those settings, never generated again.
+//
+// from is where the design starts:
+// - "fix": the character's voice as it is, its reference included.
+// - "remake": v5 keeps the voice's settings and seed, less its reference.
+// - "new": nothing of the voice the character has.
 export class DesignDraft {
-  constructor({ current = null } = {}) {
-    // A voice made again keeps every setting it has, less its reference.
-    this.carried = current ? remakeVoice(current) : null;
-    if (this.carried) delete this.carried.id;
-    this.caption = current?.caption?.trim() ?? "";
-    // How the description was written: "choices" can be chosen again, the
-    // others are edited as text.
-    this.captionSource = this.caption ? "current" : null;
+  constructor({ kind = "v5", current = null, from = "new" } = {}) {
+    this.kind = kind;
+    this.defaultSample = defaultSample(kind);
+    const base =
+      current && (from === "fix" || (from === "remake" && kind === "v5"))
+        ? structuredClone(current)
+        : {};
+    const saved = base.sample;
+    const voice = { ...NEW_VOICE_DEFAULTS, seed: newVoiceSeed(), ...base };
+    delete voice.id;
+    delete voice.sample;
+    if (from !== "fix") voice.voiceId = "none";
+    // One way of speaking is sent both when the reference is made and when
+    // a line is read. A voice saved with two keeps the one lines were read
+    // with, and a voice with neither is given the default.
+    if (kind === "v5") {
+      voice.style = voice.style ?? voice.sampleStyle ?? V5_SAMPLE_STYLE;
+      delete voice.sampleStyle;
+    }
+    this.voice = voice;
+    this.sample = from === "fix" && saved ? saved : this.defaultSample;
+    // The words of the reference heard, kept when it is registered as it is.
+    this.referenceSample =
+      from === "fix" && hasReferenceVoice(voice.voiceId) ? saved : undefined;
     this.choices = { pitch: null, timbre: null };
-    this.sampleStyle = V5_SAMPLE_STYLE;
-    this.sample = IRODORI_V5_VOICE_CONFIRMATION;
-    this.seed = null;
-    this.cfgScaleVoice = blank(current?.cfgScaleVoice)
-      ? null
-      : current.cfgScaleVoice;
-    this.settings = readingSettings(current);
-    this.group = null;
-    this.previousGroup = null;
-    this.selected = null;
-    this.history = [];
+    this.preview = null;
+    this.previous = null;
     this.trial = null;
-    this.trialText = null;
+    this.failed = false;
     this.made = 0;
   }
-  setCaption(text, source = "typed") {
-    this.caption = checkCaption(text);
-    this.captionSource = source;
+  usesReference(voice = this.voice) {
+    return hasReferenceVoice(voice.voiceId);
+  }
+  // 説明を決める: the description typed or made from choices.
+  setCaption(text) {
+    this.voice.caption = checkCaption(text);
   }
   choose(pitch, timbre) {
-    this.setCaption(composeCaption(pitch, timbre), "choices");
+    this.setCaption(composeCaption(pitch, timbre));
     this.choices = { pitch, timbre };
   }
-  setTrialConditions({ sampleStyle, sample }) {
-    const style = String(sampleStyle ?? "").trim();
-    check([...style].length <= 200, "試聴の話し方は200文字以内です");
-    const line = String(sample ?? "").trim() || IRODORI_V5_VOICE_CONFIRMATION;
-    this.sample = checkTrialLine(line);
-    this.sampleStyle = style;
+  // A voice made from its description with another seed: what 説明を決める
+  // and 別の候補 make.
+  fresh() {
+    this.voice.seed = newVoiceSeed();
+    this.voice.voiceId = "none";
+    this.referenceSample = undefined;
   }
-  setDesignAdvanced(fields) {
-    const { seed, cfgScaleVoice } = readDesignAdvanced(fields);
-    this.seed = seed;
-    this.cfgScaleVoice = cfgScaleVoice;
-  }
-  candidate(label, seed, from = this) {
-    return {
-      id: randomUUID(),
-      label,
-      title: `候補${label}`,
-      seed,
-      caption: from.caption,
-      sampleStyle: from.sampleStyle,
-      sample: from.sample,
-      cfgScaleVoice: from.cfgScaleVoice,
-      status: "waiting",
-      wav: null,
-    };
-  }
-  // A group compares candidates made from the same description, line,
-  // delivery and speed: only the seed differs. A's is the one the design's
-  // 詳細設定 names, if any. The group before stays, to go back to.
-  newGroup(count, { fresh = false } = {}) {
+  reroll() {
     check(
-      Number.isInteger(count) && count >= 1 && count <= DESIGNER.maxCount,
-      `候補は1〜${DESIGNER.maxCount}案です`,
+      this.voice.caption.trim(),
+      "声の説明がありません。［基本設定］で声の説明を入れてから押してください",
     );
-    check(this.caption, "声の説明を入力してください");
-    const group = { id: randomUUID(), requested: count, candidates: [] };
-    for (let n = 0; n < count; n++)
-      group.candidates.push(
-        this.candidate(
-          LABELS[n],
-          n === 0 && !fresh && this.seed ? this.seed : newVoiceSeed(),
-          this.group && fresh ? this.group.candidates[0] : this,
-        ),
+    this.fresh();
+  }
+  // Settings changed in a form; a key left out keeps its value. Returns
+  // whether anything changed, leaving everything as it was for a value out
+  // of range.
+  //
+  // v5 is told the description only without a reference. A description
+  // changed while a reference is heard is heard from the description, with
+  // the same seed; the other fields keep the reference.
+  setBasic(fields) {
+    const v5 = this.kind === "v5";
+    const voice = structuredClone(this.voice);
+    let { sample, referenceSample } = this;
+    if ("caption" in fields)
+      voice.caption = checkCaption(fields.caption, { required: false });
+    if ("style" in fields) {
+      const style = String(fields.style ?? "").trim();
+      check([...style].length <= 200, "話し方は200文字以内です");
+      if (style) voice.style = style;
+      else delete voice.style;
+    }
+    if ("sample" in fields) {
+      sample = oneLine(fields.sample) || this.defaultSample;
+      check(
+        sampleText(sample, v5),
+        v5
+          ? "試聴するセリフは500文字以内です"
+          : "試聴するセリフは500文字以内で、< と > は使えません",
       );
-    if (this.group) this.previousGroup = this.group;
-    this.group = group;
-    return group;
+    }
+    if ("speed" in fields) {
+      const { min, max } = speedRange(this.kind);
+      const rate = parseNumber(fields.speed);
+      check(
+        rate !== null && rate >= min && rate <= max,
+        `話す速度は${min}〜${max}で指定してください${v5 ? "（速すぎるとセリフの最後が切れます）" : ""}`,
+      );
+      voice.speed = rate;
+    }
+    // The seed the game's lines are read with: "fixed", the voice's own,
+    // or "random", a seed of its own for each line.
+    if ("seedMode" in fields) {
+      check(
+        ["fixed", "random"].includes(fields.seedMode),
+        "seedの設定が不正です",
+      );
+      if (fields.seedMode === "random") voice.seedRandom = true;
+      else delete voice.seedRandom;
+    }
+    if (
+      v5 &&
+      voice.caption !== this.voice.caption &&
+      this.usesReference(voice)
+    ) {
+      voice.voiceId = "none";
+      referenceSample = undefined;
+    }
+    return this.change(voice, sample, referenceSample);
   }
-  // もう1案だけ追加: one more of the shown group's kind, up to three.
-  addCandidate() {
-    const group = this.group;
-    check(group, "候補がありません");
-    check(
-      group.candidates.length < DESIGNER.maxCount,
-      `候補は${DESIGNER.maxCount}案までです`,
-    );
-    const candidate = this.candidate(
-      LABELS[group.candidates.length],
-      newVoiceSeed(),
-      group.candidates[0],
-    );
-    group.candidates.push(candidate);
-    return candidate;
+  // 詳細設定: the CFG scales, and v4's emotion boost ("on" or "off").
+  setAdvanced(fields) {
+    const voice = structuredClone(this.voice);
+    for (const [key, label] of CFG_FIELDS[this.kind] ?? [])
+      if (key in fields) {
+        const value = parseCfg(fields[key], label);
+        if (value === null) delete voice[key];
+        else voice[key] = value;
+      }
+    if ("emotionBoost" in fields) {
+      // Off is no key at all, as a voice made without the boost has none.
+      if (fields.emotionBoost === "on") voice.emotionBoost = true;
+      else delete voice.emotionBoost;
+    }
+    return this.change(voice, this.sample, this.referenceSample);
   }
-  swapGroups() {
-    check(this.previousGroup, "前の組はありません");
-    [this.group, this.previousGroup] = [this.previousGroup, this.group];
-  }
-  remember() {
-    if (!this.selected) return;
-    this.history.push({
-      selected: this.selected,
-      settings: structuredClone(this.settings),
-    });
-    this.history = this.history.slice(-DESIGNER.historyKept);
-  }
-  // Choosing a candidate does not register it.
-  select(label) {
-    const candidate = this.group?.candidates.find(
-      (c) => c.label === label && c.status === "done" && c.wav,
-    );
-    check(candidate, "この候補はまだ選べません");
-    if (candidate !== this.selected) this.remember();
-    this.selected = candidate;
-    this.trial = null;
-  }
-  // A candidate made again from the chosen one: "reseed" keeps what it is
-  // made from and changes the seed, "reshape" keeps the seed and takes the
-  // description as it is now.
-  derive(kind, caption = this.caption) {
-    const from = this.selected;
-    check(from, "声を選んでください");
-    return {
-      ...this.candidate(
-        from.label,
-        kind === "reseed" ? newVoiceSeed() : from.seed,
-        kind === "reshape" ? { ...from, caption: checkCaption(caption) } : from,
-      ),
-      title: `調整${++this.made}`,
-    };
-  }
-  adopt(candidate) {
-    check(candidate.status === "done" && candidate.wav, "声ができていません");
-    this.remember();
-    this.selected = candidate;
-    this.trial = null;
-  }
-  undo() {
-    const last = this.history.pop();
-    check(last, "戻せる変更はありません");
-    this.selected = last.selected;
-    this.settings = last.settings;
-    this.trial = null;
-  }
-  // Each reading setting changed is kept as a state to go back to; a form
-  // sent without a change leaves the history as it is. Returns whether
-  // anything changed.
-  changeSettings(next) {
-    if (sameSettings(next, this.settings)) return false;
-    this.remember();
-    this.settings = next;
-    this.trial = null;
+  change(voice, sample, referenceSample) {
+    voiceSchema({ ...voice, id: PREVIEW_ID, name: voice.name ?? "試聴" });
+    // The seed of the game's lines changes nothing heard here, where every
+    // line is read with the voice's seed: changed alone, it is kept and the
+    // preview is not made again.
+    const heard = (v) => ({ ...v, seedRandom: undefined });
+    if (
+      hash({ voice: heard(voice), sample }) ===
+      hash({ voice: heard(this.voice), sample: this.sample })
+    ) {
+      this.voice = voice;
+      return false;
+    }
+    this.voice = voice;
+    this.sample = sample;
+    this.referenceSample = referenceSample;
     return true;
   }
-  setSpeed(direction) {
-    return this.changeSettings({
-      ...this.settings,
-      speed: stepSpeed(this.settings.speed, direction),
-    });
-  }
-  setStyle(style) {
-    const next = structuredClone(this.settings);
-    style = String(style ?? "").trim();
-    if (!style) delete next.style;
-    else {
-      check([...style].length <= 200, "普段の話し方は200文字以内です");
-      next.style = style;
+  // キャラの声から選択: another character's voice, its settings, reference
+  // and words. The name stays this voice's own.
+  useVoice(profile) {
+    const voice = structuredClone(profile);
+    const saved = voice.sample;
+    delete voice.id;
+    delete voice.sample;
+    if (this.voice.name === undefined) delete voice.name;
+    else voice.name = this.voice.name;
+    if (this.kind === "v5") {
+      if (voice.style === undefined && voice.sampleStyle !== undefined)
+        voice.style = voice.sampleStyle;
+      delete voice.sampleStyle;
+      // v5 hears the reference with its own words.
+      this.sample = saved ?? this.defaultSample;
     }
-    return this.changeSettings(next);
+    this.voice = voice;
+    this.referenceSample = this.usesReference() ? saved : undefined;
   }
-  setBasic(fields) {
-    return this.changeSettings(readBasic(this.settings, fields));
+  // 参照音声から選択: a saved reference, whose words are not known.
+  useReference(voiceId) {
+    this.voice.voiceId = voiceId;
+    this.referenceSample = undefined;
   }
-  setAdvanced(fields) {
-    return this.changeSettings(readAdvanced(this.settings, fields));
+  // What a preview needs: a reference or a description.
+  ready() {
+    check(
+      this.usesReference() || this.voice.caption.trim(),
+      "声の説明を入力してください",
+    );
   }
-  // The voice a candidate makes with the reading settings now: a voice made
-  // again keeps what 読み上げ設定 does not show.
-  voiceFor(c) {
-    const voice = { ...NEW_VOICE_DEFAULTS, ...structuredClone(this.carried) };
-    for (const key of READING_KEYS)
-      if (blank(this.settings[key])) delete voice[key];
-      else voice[key] = this.settings[key];
-    Object.assign(voice, {
-      provider: "irodori-local",
-      voiceId: "none",
-      caption: c.caption,
-      seed: c.seed,
-      sampleStyle: c.sampleStyle,
-      sample: c.sample,
-    });
-    if (blank(c.cfgScaleVoice)) delete voice.cfgScaleVoice;
-    else voice.cfgScaleVoice = c.cfgScaleVoice;
+  // The line the next preview reads. A reference is heard without a
+  // delivery for the whole line, which would hide the voice's own.
+  line() {
+    if (this.kind === "v5" && this.usesReference())
+      return (
+        withoutLineStyle(this.sample) || withoutLineStyle(this.defaultSample)
+      );
+    return this.sample;
+  }
+  previewVoice(voice = this.voice) {
+    return {
+      ...structuredClone(voice),
+      id: PREVIEW_ID,
+      name: voice.name ?? "試聴",
+    };
+  }
+  // A preview made from the voice as it is now. The one before stays, for
+  // 前の候補.
+  adopt(wav, line) {
+    this.previous = this.preview;
+    this.preview = {
+      id: randomUUID(),
+      number: ++this.made,
+      voice: structuredClone(this.voice),
+      sample: this.sample,
+      referenceSample: this.referenceSample,
+      line,
+      wav,
+    };
+    this.trial = null;
+    this.failed = false;
+  }
+  // 前の候補: the preview before, with what it was made from; pressed again,
+  // the one after. After a preview failed, the one shown, as it was made.
+  canGoBack() {
+    return !!this.previous || (this.failed && !!this.preview);
+  }
+  back() {
+    check(this.canGoBack(), "前の候補はありません");
+    if (!this.failed)
+      [this.preview, this.previous] = [this.previous, this.preview];
+    const p = this.preview;
+    this.voice = this.seedChoice(structuredClone(p.voice));
+    this.sample = p.sample;
+    this.referenceSample = p.referenceSample;
+    this.trial = null;
+    this.failed = false;
+  }
+  // The seed of the game's lines is the one chosen last: no preview is made
+  // with it, and going back to one keeps it.
+  seedChoice(voice) {
+    if (this.voice.seedRandom) voice.seedRandom = true;
+    else delete voice.seedRandom;
     return voice;
   }
-  // The voice for the registration: the chosen candidate, its words and the
-  // settings as they are now. A name left blank is given by Mini.
+  // The voice registered: the preview shown, what it was made from and its
+  // words. A voice heard with a reference keeps it, with the reference's
+  // words where they are known.
   registration() {
-    check(this.selected?.wav, "声を選んでください");
-    const voice = this.voiceFor(this.selected);
+    const p = this.preview;
+    check(p?.wav && !this.failed, "声ができてから押してください");
+    const voice = this.seedChoice(structuredClone(p.voice));
+    voice.sample = this.usesReference(voice)
+      ? (p.referenceSample ?? p.line)
+      : p.line;
     voiceSchema({ ...voice, id: PREVIEW_ID, name: voice.name ?? "試聴" });
     return voice;
-  }
-  preview(voice) {
-    const shown = { ...voice, id: PREVIEW_ID, name: voice.name ?? "試聴" };
-    delete shown.sample;
-    return shown;
-  }
-  // A candidate is made from its description, heard with the delivery of
-  // the line it is made with, as the form of /bridge voice makes one.
-  candidateVoice(c) {
-    const voice = this.preview(this.voiceFor(c));
-    if (c.sampleStyle) voice.style = c.sampleStyle;
-    return voice;
-  }
-  // A trial reads with the chosen candidate's WAV as its reference and the
-  // reading settings, as a line in the game is read.
-  trialVoice() {
-    check(this.selected?.wav, "声を選んでください");
-    return this.preview(this.voiceFor(this.selected));
-  }
-  // The line the acting buttons and the speed act on: the line last tried,
-  // or the candidate's own.
-  trialBase() {
-    return this.trialText ?? this.selected?.sample ?? this.sample;
-  }
-}
-
-// Candidates of everyone designing at once go to the TTS one at a time,
-// in turns: a request's next candidate waits at the end of the line, so
-// every A comes before any B. Live lines go first in Engine's own queue.
-// A request's first candidate is always tried; another starts only while
-// the time since the request, and that plus the longest synthesis the
-// request has seen, are within the budget. This is checked when the one
-// before is done, when the next is about to be made, and at the budget.
-// run(request, candidate, { signal, onStart }) gives the WAV; onStart is
-// called when the synthesis itself starts, and throws to skip it.
-export class CandidateScheduler {
-  constructor({
-    run,
-    budgetMs = DESIGNER.budgetMs,
-    now = Date.now,
-    setTimer = setTimeout,
-    clearTimer = clearTimeout,
-  }) {
-    Object.assign(this, { run, budgetMs, now, setTimer, clearTimer });
-    this.line = [];
-    this.current = null;
-    this.closed = false;
-  }
-  // request: { candidates, onChange(request), signal?, ...anything else }.
-  add(request) {
-    check(!this.closed, "アプリ終了中です", 503);
-    request.started = this.now();
-    request.active = true;
-    request.skipped = false;
-    for (const c of request.candidates) c.status = "waiting";
-    request.timer = this.setTimer(() => this.expire(request), this.budgetMs);
-    request.timer?.unref?.();
-    this.line.push(request);
-    this.changed(request);
-    this.pump();
-    return request;
-  }
-  changed(request) {
-    try {
-      request.onChange?.(request);
-    } catch {
-      /* a display that fails does not stop the line */
-    }
-  }
-  allowed(request, candidate) {
-    if (request.candidates.indexOf(candidate) === 0) return true;
-    const elapsed = this.now() - request.started;
-    const estimate = Math.max(
-      0,
-      ...request.candidates
-        .filter((c) => c.status === "done")
-        .map((c) => c.ms ?? 0),
-    );
-    return elapsed < this.budgetMs && elapsed + estimate <= this.budgetMs;
-  }
-  // The request's candidates not yet started are dropped for time.
-  skipWaiting(request) {
-    for (const c of request.candidates)
-      if (c.status === "waiting") {
-        c.status = "skipped";
-        request.skipped = true;
-      }
-  }
-  pump() {
-    while (!this.current && !this.closed && this.line.length) {
-      const request = this.line.shift();
-      const candidate = request.candidates.find((c) => c.status === "waiting");
-      if (!request.active || !candidate) continue;
-      if (!this.allowed(request, candidate)) {
-        this.skipWaiting(request);
-        this.settle(request);
-        continue;
-      }
-      this.start(request, candidate);
-    }
-  }
-  start(request, candidate) {
-    const controller = new AbortController();
-    candidate.status = "queued";
-    candidate.controller = controller;
-    this.current = { request, candidate };
-    const signal = request.signal
-      ? AbortSignal.any([request.signal, controller.signal])
-      : controller.signal;
-    let began = null;
-    const onStart = () => {
-      if (candidate.status !== "queued")
-        throw new Error("候補の生成を止めました");
-      if (!this.allowed(request, candidate)) {
-        candidate.status = "skipped";
-        request.skipped = true;
-        throw new Error("時間の目安を超えるため、候補の生成を見送りました");
-      }
-      candidate.status = "generating";
-      began = this.now();
-      this.changed(request);
-    };
-    Promise.resolve()
-      .then(() => this.run(request, candidate, { signal, onStart }))
-      .then(
-        (wav) => {
-          // A result that comes after the candidate was stopped is dropped.
-          if (candidate.status !== "generating") return;
-          candidate.status = "done";
-          candidate.wav = wav;
-          candidate.ms = this.now() - began;
-        },
-        (error) => {
-          if (["queued", "generating"].includes(candidate.status)) {
-            candidate.status = "failed";
-            candidate.error = String(error?.message ?? error).slice(0, 200);
-          }
-        },
-      )
-      .finally(() => {
-        candidate.controller = null;
-        if (this.current?.candidate === candidate) this.current = null;
-        if (request.active) {
-          const next = request.candidates.find((c) => c.status === "waiting");
-          if (next && this.allowed(request, next)) this.line.push(request);
-          else this.skipWaiting(request);
-          this.settle(request);
-        }
-        this.pump();
-      });
-  }
-  // A request with nothing waiting or being made is over.
-  settle(request) {
-    if (
-      request.active &&
-      !request.candidates.some((c) =>
-        ["waiting", "queued", "generating"].includes(c.status),
-      )
-    ) {
-      request.active = false;
-      this.clearTimer(request.timer);
-    }
-    this.changed(request);
-  }
-  // At the budget, what has not started is dropped; the first candidate and
-  // one being made are kept.
-  expire(request) {
-    if (!request.active) return;
-    request.candidates.forEach((c, index) => {
-      if (index === 0) return;
-      if (c.status === "waiting") {
-        c.status = "skipped";
-        request.skipped = true;
-      } else if (c.status === "queued") {
-        c.status = "skipped";
-        request.skipped = true;
-        c.controller?.abort(new Error("時間の目安を超えました"));
-      }
-    });
-    this.line = this.line.filter(
-      (r) => r !== request || r.candidates.some((c) => c.status === "waiting"),
-    );
-    this.settle(request);
-  }
-  // 残りの生成を止める, choosing, a new condition, cancelling and expiry: what
-  // is not done stops, and one being made is aborted.
-  stop(request) {
-    if (!request?.active) return;
-    request.active = false;
-    this.clearTimer(request.timer);
-    this.line = this.line.filter((r) => r !== request);
-    for (const c of request.candidates)
-      if (["waiting", "queued", "generating"].includes(c.status)) {
-        c.status = "stopped";
-        c.controller?.abort(new Error("候補の生成を止めました"));
-      }
-    this.changed(request);
-  }
-  close() {
-    this.closed = true;
-    for (const request of [...this.line, this.current?.request])
-      if (request) this.stop(request);
   }
 }

@@ -6,8 +6,8 @@
 # 量子化 Q4_K以外のタイプの場合は：
 # ./make-model.sh --type q8_0
 #
-# 生成したGGUFモデルの指定方法は次のように環境変数で設定する
-# TRPG_VOICE_BRIDGE_MINI_MODEL=./Irodori-TTS-859M-Anime-v4.1-Q4_K.gguf npm start
+# 生成したGGUFモデルは、起動するときに --model で指定する
+# npm start -- --model ./Irodori-TTS-859M-Anime-v4.1-Q4_K.gguf
 # 
 cd "$(dirname "$0")" || exit 1
 root=$(pwd)

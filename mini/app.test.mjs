@@ -15,6 +15,8 @@ import {
 } from "./discord.mjs";
 import { DELIVERY_DRAMA_TAGS, DELIVERY_EMOJI } from "../delivery.mjs";
 import { HELP_TOPICS } from "./help.mjs";
+import { V5_SAMPLE_STYLE } from "../src/voice-defaults.mjs";
+import { CAPTION_LABELS } from "../src/voice-designer.mjs";
 import { ensureCharacter } from "./identity.mjs";
 
 const GUILD = "11111111111111111",
@@ -109,23 +111,40 @@ async function setup(
         /* the temporary directory is left behind */
       }
   });
+  // Each person's screen of the voice design, as its edits leave it.
+  const screens = new Map();
+  const show = (user, payload) => {
+    const current = screens.get(user) ?? { files: [] };
+    screens.set(user, {
+      content: payload.content ?? current.content,
+      components: payload.components ?? current.components,
+      files: "attachments" in payload ? (payload.files ?? []) : current.files,
+    });
+  };
   const interaction = (extra = {}) => ({
     guildId: GUILD,
     channelId: TEXT,
     user: { id: OWNER },
     member: { voice: { channel: { id: VOICE } } },
     replies: [],
+    followUps: [],
     isAutocomplete: () => false,
     isChatInputCommand: () => false,
     isModalSubmit: () => false,
-    async deferReply() {
+    async deferReply(options) {
       this.deferred = true;
+      this.deferFlags = options?.flags;
     },
     async deferUpdate() {
       this.deferred = true;
+      this.updated = true;
     },
     async editReply(payload) {
       this.replies.push(payload);
+      if (this.screen) show(this.user.id, payload);
+    },
+    async followUp(payload) {
+      this.followUps.push(payload);
     },
     async reply(payload) {
       this.replied = true;
@@ -227,6 +246,75 @@ async function setup(
     ).json();
   const character = (name = NAME) =>
     mini.app.store.config.characters.find((c) => c.displayName === name);
+  const screen = (user = OWNER) => screens.get(user);
+  const labels = (user = OWNER) =>
+    screen(user).components.map((r) =>
+      r.components.filter((c) => c.type === 2).map((c) => c.label),
+    );
+  const find = (label, user = OWNER) => {
+    const found = screen(user)
+      .components.flatMap((r) => r.components)
+      .find((b) => b.label === label);
+    assert.ok(found, `「${label}」がありません：${labels(user)}`);
+    return found;
+  };
+  // Presses a button of the design's screen, or of a message posted to the
+  // channel when one is given.
+  const press = async (label, { user = OWNER, message, ...extra } = {}) => {
+    const b = message
+      ? message.payload.components
+          .flatMap((r) => r.components)
+          .find((c) => c.label === label)
+      : find(label, user);
+    assert.ok(b && !b.disabled, `「${label}」が押せません`);
+    return send(
+      interaction({
+        customId: b.custom_id,
+        user: { id: user },
+        message,
+        screen: true,
+        ...extra,
+      }),
+    );
+  };
+  // Sends the form a press opened with these values, the others as shown.
+  const submit = async (opened, values = {}, extra = {}) => {
+    assert.ok(opened.modal, "フォームが開いていません");
+    const shown = Object.fromEntries(
+      opened.modal.components
+        .filter((c) => c.type === 1)
+        .map((r) => [r.components[0].custom_id, r.components[0].value ?? ""]),
+    );
+    const chosen = Object.fromEntries(
+      opened.modal.components
+        .filter((c) => c.type === 18)
+        .map((c) => [
+          c.component.custom_id,
+          c.component.options.find((o) => o.default)?.value,
+        ]),
+    );
+    return send(
+      interaction({
+        customId: opened.modal.custom_id,
+        isModalSubmit: () => true,
+        fields: {
+          getTextInputValue: (key) => values[key] ?? shown[key] ?? "",
+          getStringSelectValues: (key) => [values[key] ?? chosen[key]],
+        },
+        user: opened.user,
+        message: opened.message,
+        screen: true,
+        ...extra,
+      }),
+    );
+  };
+  // Waits for the design to show this preview and be idle again.
+  const made = (number, user = OWNER) =>
+    until(
+      () =>
+        screen(user)?.files.some((f) => f.name === `preview-${number}.wav`) &&
+        !/⏳/.test(screen(user).content),
+    );
   return {
     mini,
     close,
@@ -243,6 +331,12 @@ async function setup(
     connect,
     say,
     character,
+    screen,
+    labels,
+    find,
+    press,
+    submit,
+    made,
   };
 }
 
@@ -383,7 +477,7 @@ test("an unvoiced name is left alone; a chat command with a description register
   assert.equal(character().voiceProfileId, null);
 });
 
-test("a chat command without a description offers a button; nothing is generated until it is used", async (t) => {
+test("a chat command without a description offers buttons; nothing is generated until one is used, in a screen only its presser sees", async (t) => {
   const {
     mini,
     command,
@@ -394,66 +488,73 @@ test("a chat command without a description offers a button; nothing is generated
     interaction,
     character,
     generations,
+    labels,
+    press,
+    submit,
+    made,
   } = await setup(t);
   await mini.login("token-1");
   await command("join");
   await connect();
-  const made = generations.length;
+  const before = generations.length;
 
   assert.equal((await say("（ブリッジ声登録）")).status, "failed");
   await until(() =>
     posts.some((m) => m.payload.content.includes("の声を作りますか")),
   );
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(generations.length, made, "no audio is made for the offer");
+  assert.equal(generations.length, before, "no audio is made for the offer");
   assert.ok(
     !posts.some((m) => m.payload.content.includes("登録できませんでした")),
     "the bare command is not reported as a failure",
   );
-  assert.ok(!posts.some((m) => m.payload.content.includes("の声づくり")));
   const offer = posts.find((m) =>
     m.payload.content.includes("の声を作りますか"),
   );
   const [button, cancel] = offer.payload.components[0].components;
-  assert.equal(button.custom_id, `mini:voice:${character().id}`);
-  assert.equal(cancel.label, "キャンセル");
+  assert.deepEqual(
+    [button.label, cancel.label],
+    ["新しく声を作る", "キャンセル"],
+  );
+  assert.equal(button.custom_id, `mini:voice:${character().id}:chat`);
 
-  const opened = await send(interaction({ customId: button.custom_id }));
+  // v4 asks for the description first, in a form.
+  const opened = await press("新しく声を作る", { message: offer });
   assert.equal(opened.modal.custom_id, button.custom_id);
-  assert.equal(opened.modal.components[0].components[0].value, undefined);
-  assert.equal(generations.length, made);
+  const field = opened.modal.components[0].components[0];
+  assert.equal(field.label, CAPTION_LABELS.v4);
+  assert.equal(field.value, undefined);
+  assert.equal(generations.length, before);
 
-  const submitted = await send(
-    interaction({
-      customId: button.custom_id,
-      isModalSubmit: () => true,
-      fields: { getTextInputValue: () => "低く落ち着いた声。" },
-    }),
-  );
-  assert.match(submitted.replies[0].content, /声づくりを/);
-  const form = () =>
-    posts.find((m) => m.payload.content.includes("の声づくり"));
-  const confirm = () =>
-    form()
-      ?.payload.components?.flatMap((r) => r.components)
-      .find((c) => c.label === "この声に決定");
-  await until(() => confirm() && !confirm().disabled);
-  assert.match(form().payload.content, /低く落ち着いた声。/);
-  mini.discord.bot.client.emit(
-    "interactionCreate",
-    interaction({ customId: confirm().custom_id, message: { id: form().id } }),
-  );
+  const submitted = await submit(opened, { description: "低く落ち着いた声。" });
+  assert.equal(submitted.deferFlags, 64, "only the one who pressed sees it");
+  await made(1);
+  assert.equal(generations.at(-1).irodori.caption, "低く落ち着いた声。");
+  assert.deepEqual(labels(), [
+    ["別の候補", "基本設定", "詳細設定"],
+    ["キャラの声から選択", "参照音声から選択", "決定", "取消"],
+  ]);
+  await until(() => /声づくり中/.test(offer.payload.content));
+  assert.deepEqual(offer.payload.components, []);
+  await press("決定");
   await until(() => character().voiceProfileId);
+  await until(() => /声を登録しました/.test(offer.payload.content));
+  assert.ok(
+    !posts.some(
+      (m) => m !== offer && /の声を登録しました/.test(m.payload.content),
+    ),
+    "the message under the line tells it",
+  );
 
   // Asked again, a name with a voice is offered to fix it or make a new one.
   await say("（ブリッジ声登録）");
   const choice = () =>
-    posts.find((m) => m.payload.content.includes("の声を直しますか"));
+    posts.find((m) => m.payload.content.includes("の声を修正しますか"));
   await until(() => choice());
   const [fix, remake, decline] = choice().payload.components[0].components;
   assert.deepEqual(
     [fix.label, remake.label, decline.label],
-    ["今の声を直す", "新しく作る", "キャンセル"],
+    ["声を修正", "新しく声を作る", "キャンセル"],
   );
   const voiceBefore = character().voiceProfileId;
   const declined = await send(interaction({ customId: decline.custom_id }));
@@ -463,7 +564,7 @@ test("a chat command without a description offers a button; nothing is generated
     `**${NAME}** の声づくりをやめました。`,
   );
   assert.equal(character().voiceProfileId, voiceBefore, "the voice stays");
-  assert.equal(fix.custom_id, `mini:edit:${character().id}`);
+  assert.equal(fix.custom_id, `mini:edit:${character().id}:chat`);
   assert.equal(remake.custom_id, button.custom_id);
   // A new one starts from the description the character now has.
   const again = await send(interaction({ customId: remake.custom_id }));
@@ -514,54 +615,67 @@ test("the same name keeps its voice in another room", async (t) => {
   assert.equal(mini.app.store.config.characters.length, 1);
 });
 
-test("voice opens the design form for a name that has not spoken yet", async (t) => {
-  const { mini, command, posts, interaction, character } = await setup(t);
+test("voice asks v4 for a description in a form, also for a name that has not spoken yet, and makes the voice in a screen only the asker sees", async (t) => {
+  const {
+    mini,
+    command,
+    posts,
+    send,
+    interaction,
+    character,
+    screen,
+    press,
+    submit,
+    made,
+  } = await setup(t);
   await mini.login("token-1");
   await command("join");
 
-  const missing = await command("voice", { character: NAME });
-  assert.match(missing.replies[0].content, /声の説明を入力してください/);
-
-  const started = await command("voice", {
-    character: ` ${NAME}`,
-    description: "澄んだ中性的な声。",
-  });
-  assert.match(
-    started.replies[0].content,
-    /声づくりを <#11111111111111119> で/,
-  );
+  const asked = await command("voice", { character: NAME });
+  assert.ok(asked.modal, "a form for the description");
+  assert.ok(!asked.deferred, "the form is Discord's first answer");
+  assert.equal(asked.modal.custom_id, `mini:voice:${character().id}`);
   assert.equal(character().voiceProfileId, null);
-  const form = () =>
-    posts.find((m) => m.payload.content.includes("の声づくり"));
-  const confirm = () =>
-    form()
-      ?.payload.components?.flatMap((r) => r.components)
-      .find((c) => c.label === "この声に決定");
-  await until(() => confirm() && !confirm().disabled);
-  assert.match(form().payload.content, /澄んだ中性的な声/);
 
-  // The form's own buttons go to Bridge's handler on the same client.
-  mini.discord.bot.client.emit(
-    "interactionCreate",
-    interaction({
-      customId: confirm().custom_id,
-      message: { id: form().id },
-    }),
+  const started = await command(
+    "voice",
+    { character: ` ${NAME}`, description: "澄んだ中性的な声。" },
+    { screen: true },
   );
+  assert.equal(started.deferFlags, 64);
+  await made(1);
+  assert.match(screen().content, /澄んだ中性的な声/);
+  await press("決定");
   await until(() => character().voiceProfileId);
+  await until(() => /声を登録しました/.test(screen().content));
   const voice = mini.app.store.config.voiceProfiles.at(-1);
   assert.equal(voice.caption, "澄んだ中性的な声。");
   assert.match(voice.voiceId, /^chat-/);
-  // The form reports its own result; no second message is posted.
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(
-    posts.filter((m) => m.payload.content.includes("** の声を登録しました"))
-      .length,
-    0,
+  assert.ok(
+    !posts.some((m) => /の声を登録しました|声づくり/.test(m.payload.content)),
+    "nothing goes to the channel",
   );
 
+  // A name with a voice is asked; a new voice's form replaces the choice.
   const again = await command("voice", { character: NAME });
-  assert.match(again.replies[0].content, /声づくりを/);
+  assert.equal(again.replies[0].flags, 64);
+  const offered = again.replies[0].components[0].components;
+  assert.deepEqual(
+    offered.map((c) => c.label),
+    ["声を修正", "新しく声を作る", "キャンセル"],
+  );
+  const form = await send(
+    interaction({ customId: offered[1].custom_id, screen: true }),
+  );
+  assert.equal(
+    form.modal.components[0].components[0].value,
+    "澄んだ中性的な声。",
+  );
+  const replaced = await submit(form, { description: "明るい声。" });
+  assert.equal(replaced.updated, true);
+  await made(1);
+  assert.match(screen().content, /声の説明：明るい声。/);
 });
 
 test("character names are offered while typing", async (t) => {
@@ -718,35 +832,32 @@ test("the voice limit is explained without pointing at an admin page", async (t)
   assert.doesNotMatch(notice.payload.content, /管理画面/);
 });
 
-test("the design form's advanced settings offer the seed, the CFG scales and the emotion boost, not steps", async (t) => {
-  const { mini, command, posts, interaction } = await setup(t);
+test("v4's 基本設定 is the description, speed and line, and 詳細設定 the CFG scales and the emotion boost; another candidate and the one before work as v5's", async (t) => {
+  const { mini, command, character, generations, screen, press, submit, made } =
+    await setup(t);
   await mini.login("token-1");
   await command("join");
-  await command("voice", { character: NAME, description: "澄んだ声。" });
-  const form = () =>
-    posts.find((m) => m.payload.content.includes("の声づくり"));
-  const advanced = () =>
-    form()
-      ?.payload.components?.flatMap((r) => r.components)
-      .find((c) => c.label === "詳細設定");
-  await until(() => advanced() && !advanced().disabled);
-  const opened = interaction({
-    customId: advanced().custom_id,
-    message: { id: form().id },
-  });
-  mini.discord.bot.client.emit("interactionCreate", opened);
-  await until(() => opened.modal);
+  await command(
+    "voice",
+    { character: NAME, description: "澄んだ声。" },
+    { screen: true },
+  );
+  await made(1);
+  const first = generations.at(-1);
+  const basic = await press("基本設定");
+  assert.deepEqual(
+    basic.modal.components.map((f) => f.components[0].custom_id),
+    ["caption", "speed", "sample"],
+  );
+  assert.equal(
+    basic.modal.components[0].components[0].label,
+    CAPTION_LABELS.v4,
+  );
+  const opened = await press("詳細設定");
   const fields = opened.modal.components;
-  // Discord takes five fields at most.
   assert.deepEqual(
     fields.map((f) => f.components?.[0].custom_id ?? f.component.custom_id),
-    [
-      "seed",
-      "cfgScaleText",
-      "cfgScaleCaption",
-      "cfgScaleSpeaker",
-      "emotionBoost",
-    ],
+    ["cfgScaleText", "cfgScaleCaption", "cfgScaleSpeaker", "emotionBoost"],
   );
   // The boost is a choice, off for a new voice.
   const boost = fields.at(-1);
@@ -759,6 +870,25 @@ test("the design form's advanced settings offer the seed, the CFG scales and the
       ["on", false],
     ],
   );
+  await submit(opened, { cfgScaleText: "2", emotionBoost: "on" });
+  await made(2);
+  assert.match(screen().content, /感情ブースト：オン/);
+  assert.equal(generations.at(-1).irodori.cfg_scale_text, 2);
+  assert.equal(generations.at(-1).irodori.seed, first.irodori.seed);
+  await press("別の候補");
+  await made(3);
+  assert.notEqual(generations.at(-1).irodori.seed, first.irodori.seed);
+  await press("前の候補");
+  assert.ok(screen().files.some((f) => f.name === "preview-2.wav"));
+  await press("決定");
+  await until(() => character().voiceProfileId);
+  const voice = mini.app.store.config.voiceProfiles.find(
+    (v) => v.id === character().voiceProfileId,
+  );
+  assert.equal(voice.emotionBoost, true);
+  assert.equal(voice.cfgScaleText, 2);
+  assert.equal(voice.seed, String(first.irodori.seed));
+  assert.match(voice.name, new RegExp(`^${NAME}の声 `));
 });
 
 test("reasons that point at Bridge's admin page are rewritten for Discord", () => {
@@ -790,8 +920,17 @@ test("reasons that point at Bridge's admin page are rewritten for Discord", () =
 });
 
 test("a new voice gets a random seed; remaking it from its settings keeps the seed", async (t) => {
-  const { mini, command, connect, say, posts, character, generations } =
-    await setup(t);
+  const {
+    mini,
+    command,
+    connect,
+    say,
+    posts,
+    send,
+    interaction,
+    character,
+    generations,
+  } = await setup(t);
   await mini.login("token-1");
   await command("join");
   await connect();
@@ -811,12 +950,15 @@ test("a new voice gets a random seed; remaking it from its settings keeps the se
   const second = voice().seed;
   assert.notEqual(second, first, "the same description makes another voice");
 
-  // /bridge voice without a description starts from the current voice.
+  // /bridge voice without a description offers to fix the current voice.
   const made = generations.length;
-  await command("voice", { character: NAME });
+  const asked = await command("voice", { character: NAME });
+  const [fix] = asked.replies[0].components[0].components;
+  assert.equal(fix.label, "声を修正");
+  await send(interaction({ customId: fix.custom_id, screen: true }));
   await until(() => generations.length > made);
   assert.equal(String(generations.at(-1).irodori.seed), second);
-  assert.ok(posts.some((m) => m.payload.content.includes("の声づくり")));
+  assert.ok(!posts.some((m) => m.payload.content.includes("声づくり")));
 });
 
 test("with a reference voice, a direction replaces the voice description", async (t) => {
@@ -848,10 +990,10 @@ test("fixing a voice keeps its reference and its seed; only its settings are sav
     connect,
     say,
     posts,
-    send,
-    interaction,
     character,
     generations,
+    press,
+    made,
   } = await setup(t);
   await mini.login("token-1");
   await command("join");
@@ -867,28 +1009,17 @@ test("fixing a voice keeps its reference and its seed; only its settings are sav
 
   await say("（ブリッジ声登録）");
   const choice = () =>
-    posts.find((m) => m.payload.content.includes("の声を直しますか"));
+    posts.find((m) => m.payload.content.includes("の声を修正しますか"));
   await until(() => choice());
-  const [fix] = choice().payload.components[0].components;
-  const made = generations.length;
-  const opened = await send(interaction({ customId: fix.custom_id }));
-  assert.match(opened.replies[0].content, /声づくりを/);
+  const count = generations.length;
+  const opened = await press("声を修正", { message: choice() });
+  assert.equal(opened.deferFlags, 64);
   // It is heard with the voice's own reference and seed.
-  await until(() => generations.length > made);
+  await until(() => generations.length > count);
   assert.equal(generations.at(-1).voice, before.voiceId);
   assert.equal(String(generations.at(-1).irodori.seed), before.seed);
-
-  const form = () =>
-    posts.find((m) => m.payload.content.includes("の声づくり"));
-  const confirm = () =>
-    form()
-      ?.payload.components?.flatMap((r) => r.components)
-      .find((c) => c.label === "この声に決定");
-  await until(() => confirm() && !confirm().disabled);
-  mini.discord.bot.client.emit(
-    "interactionCreate",
-    interaction({ customId: confirm().custom_id, message: { id: form().id } }),
-  );
+  await made(1);
+  await press("決定");
   await until(() => voice() && voice().id !== before.id);
   assert.equal(voice().voiceId, before.voiceId, "the reference is kept");
   assert.equal(voice().seed, before.seed);
@@ -1095,9 +1226,14 @@ test("choosing a name in the list fixes its voice, or asks how a new one should 
 
   const made = generations.length;
   const fixing = await pick(melissa.id);
-  assert.match(fixing.replies[0].content, /声づくりを/);
-  await until(() => generations.length > made);
-  assert.ok(posts.some((m) => m.payload.content.includes("の声づくり")));
+  assert.equal(fixing.replies[0].flags, 64);
+  assert.deepEqual(
+    fixing.replies[0].components[0].components.map((c) => c.label),
+    ["声を修正", "新しく声を作る", "キャンセル"],
+  );
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(generations.length, made, "nothing is made before a choice");
+  assert.ok(!posts.some((m) => m.payload.content.includes("声づくり")));
 
   const asking = await pick(jack.id);
   assert.equal(asking.modal.custom_id, `mini:voice:${jack.id}`);
@@ -1201,8 +1337,10 @@ test("while reading has stopped, the first refused line is told, and so is the r
   assert.equal(count("読み上げを再開しました。"), 2);
 });
 
-test("with Drama 3, help, hints and the list speak of what it takes", async (t) => {
-  const { mini, command } = await setup(t, { family: "drama3" });
+test("with Drama 3, help, hints, the list and the design speak of what it takes", async (t) => {
+  const { mini, command, screen, labels, press, made } = await setup(t, {
+    family: "drama3",
+  });
   // The engine splits a long line as Drama 3 counts it.
   assert.equal(mini.app.engine.options.family, "drama3");
   const emoji = /\p{Extended_Pictographic}/u;
@@ -1221,7 +1359,7 @@ test("with Drama 3, help, hints and the list speak of what it takes", async (t) 
   }
   assert.match(emotion, /`\[笑い\]` `\[ため息\]` のように/);
   const voice = (await command("help", { topic: "voice" })).replies[0].content;
-  assert.match(voice, /基本設定：声の名前・説明・試聴のセリフ/);
+  assert.match(voice, /基本設定：声の説明・試聴するセリフ/);
   assert.doesNotMatch(voice, /速度|CFG|感情ブースト/);
   // Irodori's texts stay as they were.
   const irodori = await setup(t);
@@ -1244,126 +1382,97 @@ test("with Drama 3, help, hints and the list speak of what it takes", async (t) 
   const list = (await command("list")).replies[0].content;
   assert.match(list, /\*\*メリッサ\*\*：明るい声。/);
   assert.doesNotMatch(list, /速度|感情ブースト/);
+
+  // The design offers the description and the line, and nothing to tune.
+  await command(
+    "voice",
+    { character: "ゼノ", description: "低い声。" },
+    { screen: true },
+  );
+  await made(1);
+  assert.deepEqual(labels(), [
+    ["別の候補", "基本設定"],
+    ["キャラの声から選択", "参照音声から選択", "決定", "取消"],
+  ]);
+  assert.match(
+    screen().content,
+    /Drama 3：速度・ステップ数・CFG・感情ブーストは使いません。/,
+  );
+  assert.deepEqual(
+    (await press("基本設定")).modal.components.map(
+      (f) => f.components[0].custom_id,
+    ),
+    ["caption", "sample"],
+  );
+  await press("取消");
 });
 
-test("v5 offers to make a voice again or to change its settings, and opens the form for each", async (t) => {
-  const {
-    mini,
-    command,
-    connect,
-    say,
-    posts,
-    send,
-    interaction,
-    character,
-    generations,
-  } = await setup(t, { family: "irodori-v5" });
+test("v5 registers a chat command with a description at once, with one way of speaking; it is offered what v4 is", async (t) => {
+  const { mini, command, connect, say, posts, character, generations } =
+    await setup(t, { family: "irodori-v5" });
   await mini.login("token-1");
   await command("join");
   await connect();
-  const buttons = (post) =>
-    post?.payload.components?.flatMap((r) => r.components) ?? [];
-  const press = (post, label) =>
-    mini.discord.bot.client.emit(
-      "interactionCreate",
-      interaction({
-        customId: buttons(post).find((c) => c.label === label).custom_id,
-        message: { id: post.id },
-      }),
-    );
-  const form = (heading) =>
-    posts.findLast((m) => m.payload.content.includes(heading));
-  const ready = (heading, label) =>
-    until(() => {
-      const button = buttons(form(heading)).find((c) => c.label === label);
-      return button && !button.disabled;
-    });
-
-  // A name without a voice makes one from its description.
-  await say("（ブリッジ声登録）");
-  await until(() =>
-    posts.some((m) => m.payload.content.includes("の声を作りますか")),
-  );
-  const offer = posts.find((m) =>
-    m.payload.content.includes("の声を作りますか"),
-  );
-  await send(
-    interaction({
-      customId: buttons(offer)[0].custom_id,
-      isModalSubmit: () => true,
-      fields: { getTextInputValue: () => "低く落ち着いた声。" },
-    }),
-  );
-  await ready(`${NAME}の声を作る**`, "この声に決める");
-  assert.equal(generations.at(-1).voice, "none");
-  press(form(`${NAME}の声を作る**`), "この声に決める");
-  await until(() => character().voiceProfileId);
-  await until(() => !mini.app.engine.chatVoices.tasks.size);
   const voice = () =>
     mini.app.store.config.voiceProfiles.find(
-      (v) => v.id === character().voiceProfileId,
+      (v) => v.id === character()?.voiceProfileId,
     );
+
+  await say("（ブリッジ声登録）低く落ち着いた声。");
+  await until(() => voice());
+  await until(() =>
+    posts.some((m) => m.payload.content.includes("** の声を登録しました")),
+  );
+  const heard = generations.at(-1);
+  assert.equal(heard.voice, "none");
+  assert.equal(heard.irodori.voice_caption, "低く落ち着いた声。");
+  assert.equal(heard.irodori.style_caption, V5_SAMPLE_STYLE);
   const made = voice();
   assert.match(made.voiceId, /^chat-/);
+  assert.equal(made.style, V5_SAMPLE_STYLE);
+  assert.equal(made.sampleStyle, undefined);
+  assert.ok(!posts.some((m) => m.payload.content.includes("声づくり")));
 
-  // Asked again, a name with a voice is offered both forms.
+  // Registered again, it keeps its seed; the way of speaking it had may name
+  // another voice's age or sex, and without an LLM the default replaces it.
+  mini.app.store.change((c) => {
+    c.voiceProfiles.find((v) => v.id === made.id).style =
+      "低い男性の声で淡々と。";
+  });
+  await say("（ブリッジ声登録）高く明るい声。");
+  await until(() => voice()?.caption === "高く明るい声。");
+  assert.equal(voice().seed, made.seed);
+  assert.equal(voice().style, V5_SAMPLE_STYLE);
+
+  // A voice saved with only the way it was made with reads lines with it.
+  mini.app.store.change((c) => {
+    const v = c.voiceProfiles.find((x) => x.id === voice().id);
+    delete v.style;
+    v.sampleStyle = "明るく弾むように。";
+  });
+  const count = generations.length;
+  await say("こんにちは。");
+  await until(() => generations.length > count);
+  assert.equal(generations.at(-1).irodori.style_caption, "明るく弾むように。");
+
+  // A bare command and /bridge voice offer what they offer for v4.
   await say("（ブリッジ声登録）");
   const choice = () =>
-    posts.findLast((m) => m.payload.content.includes("の声を作り直しますか"));
+    posts.findLast((m) => m.payload.content.includes("の声を修正しますか"));
   await until(() => choice());
-  const [remake, keep, compare, decline] = buttons(choice());
+  const buttons = choice().payload.components[0].components;
   assert.deepEqual(
-    [remake.label, keep.label, compare.label, decline.label],
-    [
-      "声を作り直す",
-      "声はそのまま設定を変える",
-      "聴き比べて作る",
-      "キャンセル",
-    ],
+    buttons.map((c) => c.label),
+    ["声を修正", "新しく声を作る", "キャンセル"],
   );
-  // Neither is the one to press: all are grey.
   assert.deepEqual(
-    [remake.style, keep.style, compare.style, decline.style],
-    [2, 2, 2, 2],
+    buttons.map((c) => c.style),
+    [1, 2, 2],
   );
-  assert.equal(remake.custom_id, `mini:remake:${character().id}`);
-  assert.equal(keep.custom_id, `mini:edit:${character().id}`);
-  // The third opens /bridge design for whoever presses it.
-  assert.equal(compare.custom_id, `mini:design:${character().id}`);
-
-  // Keeping the voice opens the settings form, heard with its reference.
-  await send(interaction({ customId: keep.custom_id }));
-  await ready(`${NAME}の声の設定**`, "この設定で保存");
-  assert.ok(generations.at(-1).irodori.ref_wav);
-  press(form(`${NAME}の声の設定**`), "取消");
-  await until(() => !mini.app.engine.chatVoices.tasks.size);
-
-  // Making it again opens the form that makes a reference, from the
-  // description and the seed the voice has.
-  await send(interaction({ customId: remake.custom_id }));
-  await ready(`${NAME}の声を作り直す**`, "この声に決める");
-  assert.equal(generations.at(-1).voice, "none");
-  assert.equal(generations.at(-1).irodori.voice_caption, "低く落ち着いた声。");
-  assert.equal(String(generations.at(-1).irodori.seed), made.seed);
-  press(form(`${NAME}の声を作り直す**`), "取消");
-  await until(() => !mini.app.engine.chatVoices.tasks.size);
-
-  // /bridge voice without a description asks the one who ran it.
   const asked = await command("voice", { character: NAME });
   assert.equal(asked.replies[0].flags, 64);
   assert.deepEqual(
     asked.replies[0].components[0].components.map((c) => c.label),
-    ["声を作り直す", "声はそのまま設定を変える", "キャンセル"],
+    ["声を修正", "新しく声を作る", "キャンセル"],
   );
-  // With one, it makes the voice again from it.
-  const described = await command("voice", {
-    character: NAME,
-    description: "高く明るい声。",
-  });
-  assert.match(described.replies[0].content, /声づくりを/);
-  await ready(`${NAME}の声を作り直す**`, "この声に決める");
-  assert.equal(generations.at(-1).irodori.voice_caption, "高く明るい声。");
-  press(form(`${NAME}の声を作り直す**`), "取消");
-  await until(() => !mini.app.engine.chatVoices.tasks.size);
-  assert.equal(voice().voiceId, made.voiceId, "nothing was confirmed");
 });

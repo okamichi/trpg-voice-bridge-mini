@@ -9,7 +9,7 @@ const local = (path) => fileURLToPath(new URL(path, import.meta.url));
 
 try {
   await runMini({
-    v5DataDir: local("./data-v5/"),
+    root: local("./"),
     version: () => JSON.parse(readFileSync(local("./package.json"))).version,
     layout: () => {
       const speechDir = resolve(
@@ -24,15 +24,10 @@ try {
           { expose: true },
         );
       return {
-        dataDir: local("./data/"),
         speechDir,
         speechPlace: `speech.cppのビルド（${speechDir}）`,
-        model: resolve(
-          process.env.TRPG_VOICE_BRIDGE_MINI_MODEL ??
-            join(local("./.packaging/model/"), MINI_MODEL.file),
-        ),
-        modelHint:
-          "npm run package:model を実行するか、環境変数 TRPG_VOICE_BRIDGE_MINI_MODEL でGGUFの場所を指定してください。",
+        model: join(local("./.packaging/model/"), MINI_MODEL.file),
+        modelHint: "npm run package:model を実行してから起動してください。",
       };
     },
   });

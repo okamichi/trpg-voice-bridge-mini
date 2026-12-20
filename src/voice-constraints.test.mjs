@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   voiceConstraints,
   currentVoiceConstraints,
+  v5Tuning,
 } from "./voice-constraints.mjs";
 import { payload } from "./provider.mjs";
 const model = {
@@ -93,4 +94,47 @@ test("the family comes from the architecture; Drama 3 has neither fixed steps no
     }),
     { status: "ready", fixedSteps: null, cfg: false, family: "drama3" },
   );
+});
+
+test("a v5 model offers the step count and the CFG it lists: PDD lists neither", async () => {
+  const listing = (...names) => ({
+    speech: { options: names.map((name) => ({ name })) },
+  });
+  assert.deepEqual(
+    v5Tuning(listing("steps", "voice_caption", "cfg_scale_text")),
+    { steps: true, cfg: true },
+  );
+  assert.deepEqual(v5Tuning(listing("voice_caption", "codec_decoder")), {
+    steps: false,
+    cfg: false,
+  });
+  // Irodori-TTS-Server's v5 lists nothing and takes both.
+  assert.deepEqual(v5Tuning(), { steps: true, cfg: true });
+  const pdd = {
+    id: "irodori-tts-v5-pdd4",
+    speech: {
+      task: "synthesis",
+      voices: [{ name: "none" }],
+      options: [{ name: "voice_caption" }],
+    },
+  };
+  const native = await currentVoiceConstraints(
+    { type: "speech", baseUrl: "http://tts", irodoriV5: true },
+    async () => Response.json({ data: [pdd] }),
+  );
+  assert.deepEqual(native, {
+    status: "ready",
+    fixedSteps: null,
+    family: "irodori-v5",
+    steps: false,
+    cfg: false,
+  });
+  const external = await currentVoiceConstraints(
+    { type: "irodori", irodoriV5: true },
+    async () => {
+      throw Error("an external v5 is not asked");
+    },
+  );
+  assert.equal(external.steps, true);
+  assert.equal(external.cfg, true);
 });

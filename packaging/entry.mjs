@@ -1,8 +1,8 @@
 // The executable of the Bridge Mini package. Everything it reads and writes
-// is beside it: the model, speech.cpp and the data directory. The model can
-// be another GGUF file given by TRPG_VOICE_BRIDGE_MINI_MODEL, as from the
-// source tree.
-import { dirname, join, resolve } from "node:path";
+// is beside it: the model, speech.cpp, the data directories and the models
+// `speech pull` fetches. Another model is chosen with --model or
+// TRPG_VOICE_BRIDGE_MINI_MODEL, as from the source tree.
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 import { runMini } from "../mini/run.mjs";
@@ -40,24 +40,17 @@ async function selfTest() {
   );
 }
 
+const root = dirname(process.execPath);
 runMini({
-  v5DataDir: join(dirname(process.execPath), "data-v5"),
+  root,
   version: () => JSON.parse(readAsset("build-info.json")).version,
   selfTest,
-  layout: () => {
-    const root = dirname(process.execPath);
-    const model = process.env.TRPG_VOICE_BRIDGE_MINI_MODEL;
-    return {
-      dataDir: join(root, "data"),
-      speechDir: join(root, "runtime/speech"),
-      model: model
-        ? resolve(model)
-        : join(root, "runtime/models", MINI_MODEL.file),
-      modelHint: model
-        ? "環境変数 TRPG_VOICE_BRIDGE_MINI_MODEL のGGUFの場所を確認してください。"
-        : "展開したフォルダのruntime/modelsを確認してください。実行ファイルだけを別の場所へ移すと動きません。",
-    };
-  },
+  layout: () => ({
+    speechDir: join(root, "runtime/speech"),
+    model: join(root, "runtime/models", MINI_MODEL.file),
+    modelHint:
+      "展開したフォルダのruntime/modelsを確認してください。実行ファイルだけを別の場所へ移すと動きません。",
+  }),
 }).catch((error) => {
   // Do not print arbitrary library errors containing secrets.
   console.error(
