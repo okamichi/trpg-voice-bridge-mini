@@ -93,8 +93,9 @@ export function assistOption(endpoint, timeout, v5) {
   return { endpoint: endpoint.replace(/\/+$/u, ""), timeoutMs };
 }
 
-// The LLM's proposals while a voice is designed take a llama-server on this
-// machine (src/voice-designer-ai.mjs): another server tags lines alone.
+// The LLM's proposals while a voice is designed take a llama-server's /v1, on
+// this machine or another (src/voice-designer-ai.mjs): another endpoint tags
+// lines alone.
 export function designerOption(assistLlm) {
   if (!assistLlm) return undefined;
   try {
@@ -111,7 +112,7 @@ async function announceAssist({ endpoint, timeoutMs }, designerAi) {
   );
   if (!designerAi)
     console.log(
-      "声づくりのLLMの提案は使いません（同じマシンの llama-server の /v1 のときだけ使えます）",
+      "声づくりのLLMの提案は使いません（llama-server の /v1 を指定したときだけ使えます）",
     );
   try {
     const response = await fetch(`${endpoint}/models`, {
@@ -160,7 +161,7 @@ export async function runMini({
   });
   if (values.help) {
     console.log(
-      `TRPG Voice Bridge Mini\n--help --version --port <1-65535> --tts-port <1-65535>\n--model <名前かGGUFのパス> (既定 ${MINI_MODEL.choice}。例 irodori-tts-v5-pdd4:q4_k、irodori-tts:q4_k。環境変数 ${MODEL_ENV} でも指定できる)\n--data-dir <path> (既定はモデルの種類ごとに data（v5）、data-v4（v4）、data-drama3（Drama 3）)\n--steps <1-100> (既定 v5は${V5_STEPS}、v4は${V4_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-tts-server-v5 (Irodori-TTS-Server（v5）につなぐ・保存先 data・既定TTSポート8089)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。同じマシンの llama-server なら、声づくりでLLMの提案も使える。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})`,
+      `TRPG Voice Bridge Mini\n--help --version --port <1-65535> --tts-port <1-65535>\n--model <名前かGGUFのパス> (既定 ${MINI_MODEL.choice}。例 irodori-tts-v5-pdd4:q4_k、irodori-tts:q4_k。環境変数 ${MODEL_ENV} でも指定できる)\n--data-dir <path> (既定はモデルの種類ごとに data（v5）、data-v4（v4）、data-drama3（Drama 3）)\n--steps <1-100> (既定 v5は${V5_STEPS}、v4は${V4_STEPS})\n--tts-backend <vulkan|cpu> (Windows)\n--irodori-tts-server-v5 (Irodori-TTS-Server（v5）につなぐ・保存先 data・既定TTSポート8089)\n--assist-llm-endpoint <URL> (v5のみ。例 http://127.0.0.1:1234/v1。演技の指示をLLMで英語タグにする。llama-server の /v1 なら（別のPCでも）、声づくりでLLMの提案も使える。GPUのないPCには勧めません)\n--assist-llm-timeout <100-60000> (LLMの応答を待つミリ秒、既定 ${ASSIST_TIMEOUT_MS})`,
     );
     return;
   }

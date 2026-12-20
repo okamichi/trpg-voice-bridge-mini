@@ -159,20 +159,19 @@ function validateVoiceProposal(data, mode, current = {}) {
   return proposal;
 }
 
+// The llama-server the proposals are asked of, on this machine or another:
+// its /v1, since they also read /lora-adapters at the root of the server.
 export function designerUrl(endpoint) {
   const url = new URL(endpoint);
   if (
     !["http:", "https:"].includes(url.protocol) ||
-    !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) ||
     url.username ||
     url.password ||
     url.search ||
     url.hash ||
     url.pathname.replace(/\/+$/u, "") !== "/v1"
   )
-    throw Error(
-      "LLMの提案にはローカルの llama-server の /v1 を指定してください",
-    );
+    throw Error("LLMの提案には llama-server の /v1 を指定してください");
   return url;
 }
 

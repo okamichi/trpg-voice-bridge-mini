@@ -32,7 +32,7 @@ test("--assist-llm-endpoint is for v5 and takes a URL and a timeout", () => {
   assert.throws(() => assistOption(undefined, "1500", true), /一緒に/);
 });
 
-test("the LLM's proposals come with a llama-server on this machine", () => {
+test("the LLM's proposals come with a llama-server's /v1, on this machine or another", () => {
   assert.equal(designerOption(undefined), undefined);
   const local = { endpoint: "http://127.0.0.1:1234/v1", timeoutMs: 1500 };
   assert.deepEqual(designerOption(local), {
@@ -42,15 +42,19 @@ test("the LLM's proposals come with a llama-server on this machine", () => {
     designerOption({ ...local, endpoint: "http://localhost:8080/v1" }),
     { endpoint: "http://localhost:8080/v1" },
   );
-  // Another server tags lines alone.
-  assert.equal(
+  assert.deepEqual(
     designerOption({ ...local, endpoint: "http://192.168.1.5:1234/v1" }),
-    undefined,
+    { endpoint: "http://192.168.1.5:1234/v1" },
   );
-  assert.equal(
-    designerOption({ ...local, endpoint: "http://127.0.0.1:1234" }),
-    undefined,
-  );
+  // Another endpoint tags lines alone: the proposals read /lora-adapters at
+  // the root of the server.
+  for (const endpoint of [
+    "http://127.0.0.1:1234",
+    "http://192.168.1.5:1234/api/v1",
+    "http://user:pass@192.168.1.5:1234/v1",
+    "http://192.168.1.5:1234/v1?key=1",
+  ])
+    assert.equal(designerOption({ ...local, endpoint }), undefined);
 });
 
 test("the old option names are unknown and the external server keeps its rules", async () => {

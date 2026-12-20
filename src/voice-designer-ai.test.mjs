@@ -151,10 +151,26 @@ test("a way of speaking is asked for the description and the line, at temperatur
   assert.ok(body.messages[0].content.includes(V5_SAMPLE_STYLE));
   assert.match(body.messages[0].content, /年齢・性別・声の高さ/);
   assert.equal(request.redirect, "error");
-  // Only a llama-server of this machine is asked.
+  // A llama-server of another machine is asked as well, at its /v1 alone:
+  // /lora-adapters is read at the root of the server.
+  const hosts = [];
+  const elsewhere = styleServer(JSON.stringify({ style: "明るく。" }));
+  await requestSpeakingStyle(
+    { endpoint: "http://192.168.0.2:1234/v1", caption },
+    {
+      fetchImpl: (url, init) => {
+        hosts.push(url.host);
+        return elsewhere.fetchImpl(url, init);
+      },
+    },
+  );
+  assert.deepEqual(hosts, ["192.168.0.2:1234", "192.168.0.2:1234"]);
   await assert.rejects(
-    requestSpeakingStyle({ endpoint: "http://192.168.0.2:1234/v1", caption }),
-    /ローカルの llama-server/,
+    requestSpeakingStyle(
+      { endpoint: "http://192.168.0.2:1234/api/v1", caption },
+      elsewhere,
+    ),
+    /llama-server の \/v1/,
   );
 });
 
