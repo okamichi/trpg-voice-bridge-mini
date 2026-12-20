@@ -866,7 +866,7 @@ test("v5 registers the original candidate after trying another line", async (t) 
   );
 });
 
-// DeNA's PDD distillation of v5 as speech.cpp 0.19.0 serves it: no step
+// DeNA's PDD distillation of v5 as speech.cpp 0.20.0 serves it: no step
 // count and no guidance's scales, and decoders to choose from.
 const PDD_MODEL = {
   id: "irodori-tts-v5-pdd4",

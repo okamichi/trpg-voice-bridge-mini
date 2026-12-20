@@ -1,8 +1,8 @@
 {
   "speech": {
     "repository": "nyosegawa/speech.cpp",
-    "commit": "c659394d7bcd912fd7e0c8721c42e3c39e428670",
-    "sha256": "628956231402ba1559317b2dcca25285ca04799676930faf113560acfe4dd4dd"
+    "commit": "f1e4765a8d2d4c73f5393df331561af8be32b3f4",
+    "sha256": "8e890d4d70e7355e7b1e97a3947679894044cbe4b24dc251463ed5538c263152"
   },
   "ggml": {
     "repository": "nyosegawa/ggml",

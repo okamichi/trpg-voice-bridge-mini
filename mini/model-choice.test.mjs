@@ -168,7 +168,7 @@ test("the kind follows the architecture and whether the model takes a voice desc
     version,
     options: names.map((name) => ({ name })),
   });
-  // v5-Small, PDD 4-step and 2-step, as speech.cpp 0.19.0 reports them.
+  // v5-Small, PDD 4-step and 2-step, as speech.cpp 0.20.0 reports them.
   assert.equal(modelKind(irodori("v5", "steps", "voice_caption")), "v5");
   assert.equal(
     modelKind(irodori("v5", "voice_caption", "codec_decoder")),
