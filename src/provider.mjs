@@ -223,10 +223,15 @@ function irodoriV5Payload(
     delivery.styleCaption || (voice.style ?? voice.sampleStyle);
   const hasReference =
     Boolean(referencePath) || hasReferenceVoice(voice.voiceId);
+  // A line is read with the voice's seed, a reference or none: a seed of its
+  // own for each line made some lines of a voice another voice. A voice with
+  // a reference can still ask for that, but for the designer, whose lines
+  // are all read with the candidate's seed.
+  const randomSeed = hasReference && !fixedSeed && voice.seedRandom === true;
   if (provider.type === "speech") {
     // speech.cpp refuses an option its model does not take: DeNA's PDD
     // distillations of v5 take neither the steps nor the guidance's scales,
-    // whatever a voice or --steps has saved.
+    // whatever --steps says.
     const tuned = (name, value) =>
       model?.speech.options?.some((o) => o.name === name) ? value : undefined;
     const decoders = model?.speech.options?.find(
@@ -236,12 +241,11 @@ function irodoriV5Payload(
       input,
       voice: hasReference ? voice.voiceId : "none",
       response_format: "wav",
-      steps: tuned("steps", voice.v5Steps ?? provider.steps ?? 40),
+      // Every voice is read in the steps of the launch: a voice's own saved
+      // steps are no longer read.
+      steps: tuned("steps", provider.steps ?? 40),
       speed: v5Speed(voice.speed),
-      seed:
-        fixedSeed || !hasReference
-          ? Number(BigInt(voice.seed) % (1n << 53n))
-          : undefined,
+      seed: randomSeed ? undefined : Number(BigInt(voice.seed) % (1n << 53n)),
       voice_caption: (!hasReference && voice.caption.trim()) || undefined,
       instructions: styleCaption || undefined,
       cfg_scale_text: tuned("cfg_scale_text", voice.cfgScaleText ?? undefined),
@@ -268,8 +272,8 @@ function irodoriV5Payload(
     response_format: "wav",
     speed: v5Speed(voice.speed),
     irodori: {
-      seed: fixedSeed || !hasReference ? "__SEED__" : undefined,
-      num_steps: voice.v5Steps ?? provider.steps ?? 40,
+      seed: randomSeed ? undefined : "__SEED__",
+      num_steps: provider.steps ?? 40,
       cfg_scale_text: voice.cfgScaleText ?? undefined,
       cfg_scale_speaker: hasReference
         ? (voice.cfgScaleSpeaker ?? undefined)
@@ -358,6 +362,7 @@ export async function synthesize(
     model,
     referencePath,
     fixedSeed,
+    referenceTranscript,
     assistFetch = fetch,
   } = {},
 ) {
@@ -367,13 +372,27 @@ export async function synthesize(
     ...(signal ? [signal] : []),
   ]);
   if (provider.type === "speech" && provider.irodoriV5 && referencePath) {
-    // A candidate has no saved voice ID until the user accepts it.
+    // A candidate has no saved voice ID until the user accepts it. It is
+    // given the words it says, as it will be when it is registered, for a
+    // line read with it to sound as it will in the game.
     const wav = await readFile(referencePath);
     const id =
-      "trial-" + createHash("sha256").update(wav).digest("hex").slice(0, 24);
+      "trial-" +
+      createHash("sha256")
+        .update(wav)
+        .update(`\0${referenceTranscript ?? ""}`)
+        .digest("hex")
+        .slice(0, 24);
     model ??= await speechModel(provider, fetchImpl, signal);
     if (!model.speech.voices.some((entry) => entry.name === id))
-      await uploadVoice(provider, id, wav, fetchImpl, signal);
+      await uploadVoice(
+        provider,
+        id,
+        wav,
+        fetchImpl,
+        signal,
+        referenceTranscript,
+      );
     voice = { ...voice, voiceId: id };
   }
   // A v5 request to speech.cpp carries only the options its model lists.

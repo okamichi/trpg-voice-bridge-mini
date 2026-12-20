@@ -735,6 +735,9 @@ export class Engine extends EventEmitter {
             ...this.options,
             model,
             referencePath: draftPath || referencePath,
+            ...(draftPath
+              ? { referenceTranscript: o.candidateTranscript }
+              : {}),
             signal: o.signal,
             fixedSeed: o.fixedSeed,
             deliveryCaptionMode: o.deliveryCaptionMode,
@@ -892,6 +895,7 @@ export class Engine extends EventEmitter {
         onStart: options.onStart,
         fixedSeed: options.fixedSeed,
         candidateWav: options.candidateWav,
+        candidateTranscript: options.candidateTranscript,
       };
       const cancelled = () => {
         const index = this.queue.indexOf(entry);

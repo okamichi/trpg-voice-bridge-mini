@@ -568,13 +568,23 @@ test("a voice is described, made at once, changed and heard again, and registere
 
   // Each form changes the voice and makes it again from all of it.
   const basic = await first.press("基本設定");
-  assert.deepEqual(keys(basic.modal), [
-    "caption",
-    "style",
-    "sample",
-    "speed",
-    "v5Steps",
-  ]);
+  assert.deepEqual(keys(basic.modal), ["caption", "style", "sample", "speed"]);
+  // In place of the steps, the choice of the seed the game's lines are read
+  // with: the voice's own, unless chosen otherwise.
+  const seedChoice = basic.modal.components.find((c) => c.type === 18);
+  assert.equal(seedChoice.label, "ゲームのセリフを読むseed");
+  assert.equal(seedChoice.component.custom_id, "seedMode");
+  assert.deepEqual(
+    seedChoice.component.options.map((o) => [o.label, o.default]),
+    [
+      ["声を作ったときのseed", true],
+      ["毎回ランダム", false],
+    ],
+  );
+  assert.match(
+    first.screen().content,
+    /話す速度：1／ゲームのseed：声を作ったときのseed/,
+  );
   const fields = fieldRows(basic.modal).map((r) => r.components[0]);
   assert.equal(fields[1].label, STYLE_LABEL);
   assert.equal(fields[1].value, V5_SAMPLE_STYLE);
@@ -583,14 +593,14 @@ test("a voice is described, made at once, changed and heard again, and registere
   await first.submit("基本設定", {
     style: "穏やかで優しい話し方。",
     speed: "1.05",
-    v5Steps: "32",
   });
   await first.made(3);
   const three = first.generations.at(-1);
   assert.equal(three.irodori.seed, one.irodori.seed, "the seed stays");
   assert.equal(three.irodori.style_caption, "穏やかで優しい話し方。");
   assert.equal(three.speed, 1.05);
-  assert.equal(three.irodori.num_steps, 32);
+  // Every voice is read in the steps of the launch.
+  assert.equal(three.irodori.num_steps, 40);
   const advanced = await first.press("詳細設定");
   assert.deepEqual(keys(advanced.modal), [
     "cfgScaleVoice",
@@ -623,7 +633,8 @@ test("a voice is described, made at once, changed and heard again, and registere
   assert.equal(voice.caption, caption);
   assert.equal(voice.seed, String(one.irodori.seed));
   assert.equal(voice.speed, 1.05);
-  assert.equal(voice.v5Steps, 32);
+  assert.equal(voice.v5Steps, undefined);
+  assert.equal(voice.seedRandom, undefined);
   assert.equal(voice.style, "穏やかで優しい話し方。");
   assert.equal(voice.sampleStyle, undefined, "one way of speaking");
   assert.equal(voice.cfgScaleText, 2.5);
@@ -655,7 +666,9 @@ test("a voice is described, made at once, changed and heard again, and registere
   const read = second.generations[0];
   assert.equal(read.voice, voice.voiceId);
   assert.equal(read.speed, 1.05);
-  assert.equal(read.irodori.num_steps, 32);
+  assert.equal(read.irodori.num_steps, 40);
+  // A line of the game is read with the voice's seed, as it was heard.
+  assert.equal(String(read.irodori.seed), voice.seed);
   assert.equal(read.irodori.cfg_scale_text, 2.5);
   assert.equal(read.irodori.cfg_scale_speaker, 0);
   assert.equal(read.irodori.cfg_scale_tag, 4);
@@ -677,12 +690,12 @@ test("a model that takes neither the step count nor the CFG, as PDD does, leaves
     s.screen().content,
     /生成ステップ数とCFG：このモデルでは使いません/,
   );
-  assert.deepEqual(keys((await s.press("基本設定")).modal), [
-    "caption",
-    "style",
-    "sample",
-    "speed",
-  ]);
+  const basic = (await s.press("基本設定")).modal;
+  assert.deepEqual(keys(basic), ["caption", "style", "sample", "speed"]);
+  // The seed of the game's lines is chosen here as well.
+  assert.ok(
+    basic.components.some((c) => c.component?.custom_id === "seedMode"),
+  );
   await s.submit("基本設定", { speed: "1.1" });
   await s.made(2);
   assert.match(s.screen().content, /話す速度：1.1/);
@@ -929,6 +942,63 @@ test("the screen lives ten minutes from its owner's last operation, past the fir
   assert.equal(s.mini.app.engine.chatVoices.reservations.size, 0);
   assert.deepEqual(s.screen().components, []);
   assert.deepEqual(s.screen().files, []);
+});
+
+test("the game reads a voice with its seed, or each line with one of its own when 基本設定 chooses so; the designer always reads with the candidate's", async (t) => {
+  const s = await setup(t);
+  await s.mini.login("token-1");
+  const old = await s.register("低く落ち着いた声。");
+  await s.command("join");
+  await s.connect();
+  s.generations.length = 0;
+  await s.say("卓の発言です。");
+  await until(() => s.generations.length === 1);
+  assert.equal(s.generations[0].voice, old.voiceId);
+  assert.equal(String(s.generations[0].irodori.seed), old.seed);
+
+  // Chosen alone, the seed of the game's lines makes nothing again.
+  await s.voiceCommand(NAME);
+  await s.press("声を修正");
+  await s.made(1);
+  const heard = s.generations.length;
+  await s.submit("基本設定", { seedMode: "random" });
+  assert.match(
+    s.screen().content,
+    /ゲームのセリフを「毎回ランダム」で読みます。この画面の声は変わりません。/,
+  );
+  assert.match(s.screen().content, /ゲームのseed：毎回ランダム/);
+  assert.equal(s.generations.length, heard);
+  // Another line is heard with the candidate's seed all the same.
+  await s.submit("別のセリフ", { text: "別のセリフです。" });
+  await until(() => s.file("trial.wav"));
+  assert.equal(s.generations.at(-1).input, "別のセリフです。");
+  assert.equal(String(s.generations.at(-1).irodori.seed), old.seed);
+  await s.press("決定");
+  await until(() => /声を登録しました/.test(s.screen().content));
+  assert.equal(s.voice().seedRandom, true);
+  assert.equal(s.voice().seed, old.seed, "the seed stays");
+  await s.say("次の発言です。");
+  await until(() => s.generations.at(-1).input === "次の発言です。");
+  assert.equal(s.generations.at(-1).irodori.seed, undefined);
+
+  // Chosen back, the game reads with the voice's seed again.
+  await s.voiceCommand(NAME);
+  await s.press("声を修正");
+  await s.made(1);
+  const choice = (await s.press("基本設定")).modal.components.find(
+    (c) => c.type === 18,
+  );
+  assert.deepEqual(
+    choice.component.options.map((o) => o.default),
+    [false, true],
+  );
+  await s.submit("基本設定", { seedMode: "fixed" });
+  await s.press("決定");
+  await until(() => /声を登録しました/.test(s.screen().content));
+  assert.equal(s.voice().seedRandom, undefined);
+  await s.say("もう一度です。");
+  await until(() => s.generations.at(-1).input === "もう一度です。");
+  assert.equal(String(s.generations.at(-1).irodori.seed), old.seed);
 });
 
 test("fixing a voice starts from its reference; settings keep it, a new description drops it, and a voice without one is refused", async (t) => {

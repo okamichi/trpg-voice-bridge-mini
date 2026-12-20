@@ -144,8 +144,7 @@ test("settings: blank and 0 differ, and a value out of range changes nothing", (
   for (const [fields, message] of [
     [{ speed: "1.5" }, /話す速度は0.8〜1.2/],
     [{ speed: "" }, /話す速度/],
-    [{ v5Steps: "0" }, /ステップ数/],
-    [{ v5Steps: "2.5" }, /ステップ数/],
+    [{ seedMode: "always" }, /seedの設定/],
     [{ style: "あ".repeat(201) }, /200文字/],
     [{ caption: "声<b>" }, /不正/],
     [{ sample: "あ".repeat(501) }, /500文字/],
@@ -172,10 +171,20 @@ test("settings: blank and 0 differ, and a value out of range changes nothing", (
   assert.equal(draft.voice.cfgScaleStyle, 2.5);
   assert.equal(draft.voice.cfgScaleTag, 10);
   // A cleared way of speaking sends none; a cleared line is the default.
-  draft.setBasic({ style: "", sample: " ", v5Steps: "" });
+  draft.setBasic({ style: "", sample: " " });
   assert.equal(draft.voice.style, undefined);
-  assert.equal(draft.voice.v5Steps, undefined);
   assert.equal(draft.sample, IRODORI_V5_VOICE_CONFIRMATION);
+  // The seed of the game's lines is kept, but changes nothing heard here:
+  // alone, it makes nothing again.
+  assert.equal(draft.setBasic({ seedMode: "random" }), false);
+  assert.equal(draft.voice.seedRandom, true);
+  assert.equal(draft.setBasic({ seedMode: "random", speed: "1" }), true);
+  assert.equal(draft.voice.seedRandom, true);
+  assert.equal(draft.setBasic({ seedMode: "fixed" }), false);
+  assert.equal(draft.voice.seedRandom, undefined);
+  // The steps a voice saved are no longer set here.
+  assert.equal(draft.setBasic({ v5Steps: "20" }), false);
+  assert.equal(draft.voice.v5Steps, 30);
   // v4 reads from 0.5 to 2, and switches the emotion boost.
   const v4 = new DesignDraft({ kind: "v4" });
   v4.setBasic({ speed: "1.8" });
@@ -219,10 +228,13 @@ test("another candidate drops the reference and the seed; the one before comes b
   assert.equal(draft.preview.number, 1);
   assert.equal(draft.voice.voiceId, "chat-old");
   assert.equal(draft.voice.seed, "7");
-  // Pressed again, the one after.
+  // Pressed again, the one after. The seed of the game's lines, heard in
+  // neither, stays as it was chosen last.
+  draft.setBasic({ seedMode: "random" });
   draft.back();
   assert.equal(draft.preview.number, 2);
   assert.equal(draft.voice.seed, second);
+  assert.equal(draft.voice.seedRandom, true);
   // After a preview failed, the one shown comes back as it was made.
   draft.setBasic({ speed: "1.2" });
   draft.failed = true;
@@ -294,6 +306,10 @@ test("the registration is the preview shown, with the words its recording or ref
   assert.equal(voice.voiceId, "chat-old");
   assert.equal(voice.speed, 0.9);
   assert.equal(voice.sample, "（演技：囁くように）前のセリフ。");
+  assert.equal(voice.seedRandom, undefined);
+  // The seed of the game's lines is the one chosen, after the preview too.
+  assert.equal(fixed.setBasic({ seedMode: "random" }), false);
+  assert.equal(fixed.registration().seedRandom, true);
   // A saved reference picked keeps the line it was heard with.
   fixed.useReference("saved-voice");
   fixed.adopt(Buffer.from("2"), fixed.line());

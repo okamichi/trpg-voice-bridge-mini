@@ -240,16 +240,15 @@ export class DesignDraft {
       );
       voice.speed = rate;
     }
-    if ("v5Steps" in fields) {
-      if (!String(fields.v5Steps ?? "").trim()) delete voice.v5Steps;
-      else {
-        const steps = parseNumber(fields.v5Steps);
-        check(
-          Number.isInteger(steps) && steps >= 1 && steps <= 100,
-          "生成ステップ数は空欄または1〜100の整数で指定してください",
-        );
-        voice.v5Steps = steps;
-      }
+    // The seed the game's lines are read with: "fixed", the voice's own,
+    // or "random", a seed of its own for each line.
+    if ("seedMode" in fields) {
+      check(
+        ["fixed", "random"].includes(fields.seedMode),
+        "seedの設定が不正です",
+      );
+      if (fields.seedMode === "random") voice.seedRandom = true;
+      else delete voice.seedRandom;
     }
     if (
       v5 &&
@@ -279,11 +278,17 @@ export class DesignDraft {
   }
   change(voice, sample, referenceSample) {
     voiceSchema({ ...voice, id: PREVIEW_ID, name: voice.name ?? "試聴" });
+    // The seed of the game's lines changes nothing heard here, where every
+    // line is read with the voice's seed: changed alone, it is kept and the
+    // preview is not made again.
+    const heard = (v) => ({ ...v, seedRandom: undefined });
     if (
-      hash({ voice, sample }) ===
-      hash({ voice: this.voice, sample: this.sample })
-    )
+      hash({ voice: heard(voice), sample }) ===
+      hash({ voice: heard(this.voice), sample: this.sample })
+    ) {
+      this.voice = voice;
       return false;
+    }
     this.voice = voice;
     this.sample = sample;
     this.referenceSample = referenceSample;
@@ -362,11 +367,18 @@ export class DesignDraft {
     if (!this.failed)
       [this.preview, this.previous] = [this.previous, this.preview];
     const p = this.preview;
-    this.voice = structuredClone(p.voice);
+    this.voice = this.seedChoice(structuredClone(p.voice));
     this.sample = p.sample;
     this.referenceSample = p.referenceSample;
     this.trial = null;
     this.failed = false;
+  }
+  // The seed of the game's lines is the one chosen last: no preview is made
+  // with it, and going back to one keeps it.
+  seedChoice(voice) {
+    if (this.voice.seedRandom) voice.seedRandom = true;
+    else delete voice.seedRandom;
+    return voice;
   }
   // The voice registered: the preview shown, what it was made from and its
   // words. A voice heard with a reference keeps it, with the reference's
@@ -374,7 +386,7 @@ export class DesignDraft {
   registration() {
     const p = this.preview;
     check(p?.wav && !this.failed, "声ができてから押してください");
-    const voice = structuredClone(p.voice);
+    const voice = this.seedChoice(structuredClone(p.voice));
     voice.sample = this.usesReference(voice)
       ? (p.referenceSample ?? p.line)
       : p.line;

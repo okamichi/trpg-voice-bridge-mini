@@ -31,6 +31,18 @@ const running = (job) =>
   job &&
   ["queued", "generating", "designing", "registering"].includes(job.status);
 
+// The words a reference registered says: the line it was heard with. Drama 3
+// reads them beside the recording; v5 is not given what it would read as a
+// tag or a break.
+export function referenceTranscript(sample, irodoriV5) {
+  return irodoriV5
+    ? sample?.replace(
+        /[<>\r\n\t]/g,
+        (c) => ({ "<": "「", ">": "」" })[c] ?? " ",
+      )
+    : sample;
+}
+
 export class ChatVoices {
   constructor(engine) {
     this.engine = engine;
@@ -396,14 +408,10 @@ export class ChatVoices {
           provider: task.provider,
           voiceId: task.referenceId,
           wav,
-          // What was heard is the voice's line, spoken: Drama 3 reads these
-          // words beside the recording.
-          transcript: task.provider.irodoriV5
-            ? task.voice.sample?.replace(
-                /[<>\r\n\t]/g,
-                (c) => ({ "<": "「", ">": "」" })[c] ?? " ",
-              )
-            : task.voice.sample,
+          transcript: referenceTranscript(
+            task.voice.sample,
+            task.provider.irodoriV5,
+          ),
           wait: true,
           signal: task.controller.signal,
           before: () => {

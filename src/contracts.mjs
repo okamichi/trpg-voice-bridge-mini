@@ -131,6 +131,8 @@ export function voiceSchema(v) {
     "speed",
     "steps",
     "cfgScaleText",
+    // The steps a v5 voice was once read in, set in 基本設定. No longer
+    // read: every voice takes the steps of the launch.
     "v5Steps",
     "cfgScaleVoice",
     "cfgScaleStyle",
@@ -146,6 +148,11 @@ export function voiceSchema(v) {
     "sampleStyle",
     // Mini's 感情ブースト. A voice without it holds no such key.
     "emotionBoost",
+    // 基本設定's choice of the seed a v5 voice with a reference reads the
+    // game's lines with: its own seed unless this is true, then a seed of
+    // its own for each line. The designer reads with the voice's seed
+    // either way.
+    "seedRandom",
     // The line the voice was last heard with when it was made. A voice made
     // before this key holds none.
     "sample",
@@ -170,6 +177,10 @@ export function voiceSchema(v) {
   check(
     v.emotionBoost === undefined || v.emotionBoost === true,
     "感情ブーストの設定が不正です",
+  );
+  check(
+    v.seedRandom === undefined || v.seedRandom === true,
+    "seedの設定が不正です",
   );
   check(id(v.id) && str(v.name), "声のID・名称が不正です");
   check(

@@ -9,8 +9,8 @@ export const MINI_MODEL = Object.freeze({
   revision: "2ee8d8a2446038ea34ef09d55f5c0ad51251af33",
 });
 
-// A v5 line is generated in this many steps unless the voice has saved its
-// own or --steps says otherwise: the model's own default, kept after
+// Every v5 line is generated in this many steps, whatever a voice has
+// saved, unless --steps says otherwise: the model's own default, kept after
 // listening against 24 and 16.
 export const V5_STEPS = 40;
 

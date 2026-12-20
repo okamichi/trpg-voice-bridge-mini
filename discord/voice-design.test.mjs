@@ -1012,7 +1012,8 @@ test("v5 changes how a voice reads with its reference kept, heard with the refer
     { ...preview.irodori, ref_wav: undefined },
     {
       seed: 123,
-      num_steps: 17,
+      // A voice's own steps are no longer read: the launch's are.
+      num_steps: 32,
       cfg_scale_text: 0,
       cfg_scale_speaker: 4,
       cfg_scale_style: 6,

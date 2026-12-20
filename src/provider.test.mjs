@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { synthesize, mockWav } from "./provider.mjs";
 const voice = {
   id: "melissa",
@@ -198,6 +201,26 @@ test("the emotion boost goes only with a reference voice, to a model that takes 
     });
 });
 
+test("a voice asks for a seed of its own for each line with seedRandom true, or holds no such key", async () => {
+  const { voiceSchema } = await import("./contracts.mjs");
+  const voice = {
+    id: "v",
+    name: "v",
+    provider: "irodori-local",
+    voiceId: "r",
+    caption: "明るい声",
+    seed: "1",
+    speed: 1,
+    steps: 12,
+  };
+  voiceSchema(voice);
+  voiceSchema({ ...voice, seedRandom: true });
+  for (const value of [false, "true", 1])
+    assert.throws(() => voiceSchema({ ...voice, seedRandom: value }), {
+      message: /seedの設定が不正です/,
+    });
+});
+
 // Drama 3 as speech.cpp serves it: its options, no speed, steps or
 // instructions among them.
 const drama = (voices = ["none", "r"]) => ({
@@ -327,7 +350,7 @@ test("Drama 3 keeps the description at the head of each half of a text split for
   assert.equal(wav.length, 44 + 9600);
 });
 
-test("v5 sends inline acting, a separate style and a request-local reference", async () => {
+test("v5 sends inline acting, a separate style, a request-local reference and the voice's seed", async () => {
   const v5 = { ...provider, irodoriV5: true };
   const requests = [];
   const fetchImpl = async (_url, request) => {
@@ -344,8 +367,25 @@ test("v5 sends inline acting, a separate style and a request-local reference", a
   await synthesize(script, { ...originalVoice, voiceId: "none" }, v5, {
     fetchImpl,
   });
-  assert.doesNotMatch(requests[0], /"seed":/);
+  // A voice with a reference that chose a seed of its own for each line asks
+  // for none; one without reads with its seed whatever it holds.
+  const random = { ...originalVoice, seedRandom: true };
+  await synthesize(script, random, v5, {
+    fetchImpl,
+    referencePath: "/tmp/mini-v5-test/voice.wav",
+  });
+  await synthesize(script, { ...random, voiceId: "none" }, v5, { fetchImpl });
+  // The designer reads with the voice's seed whatever the game's choice.
+  await synthesize(script, random, v5, {
+    fetchImpl,
+    referencePath: "/tmp/mini-v5-test/voice.wav",
+    fixedSeed: true,
+  });
+  assert.match(requests[0], /"seed":9223372036854775807[,}]/);
   assert.match(requests[1], /"seed":9223372036854775807[,}]/);
+  assert.doesNotMatch(requests[2], /"seed":/);
+  assert.match(requests[3], /"seed":9223372036854775807[,}]/);
+  assert.match(requests[4], /"seed":9223372036854775807[,}]/);
   const [reference, design] = requests.map((body) => JSON.parse(body));
   assert.equal(
     reference.input,
@@ -493,11 +533,20 @@ test("native v5 keeps the Japanese cue, style, and reference in their own speech
     fetchImpl,
   });
   await synthesize(line, settings, native, { fetchImpl });
+  await synthesize(line, { ...settings, seedRandom: true }, native, {
+    fetchImpl,
+  });
+  // The designer reads with the voice's seed whatever the game's choice.
+  await synthesize(line, { ...settings, seedRandom: true }, native, {
+    fetchImpl,
+    fixedSeed: true,
+  });
   const common = {
     input: "[stifled laugh]本当に？",
     instructions: "内緒話",
     speed: 1,
-    steps: 32,
+    // A voice's own steps are no longer read: the launch's are.
+    steps: 40,
     response_format: "wav",
     cfg_scale_tag: 5,
     cfg_scale_instructions: 4,
@@ -510,8 +559,74 @@ test("native v5 keeps the Japanese cue, style, and reference in their own speech
       voice_caption: voice.caption,
       cfg_scale_voice_caption: 3,
     },
+    { ...common, voice: voice.voiceId, seed: 1, cfg_scale_speaker: 2 },
     { ...common, voice: voice.voiceId, cfg_scale_speaker: 2 },
+    { ...common, voice: voice.voiceId, seed: 1, cfg_scale_speaker: 2 },
   ]);
+});
+
+test("native v5 gives a candidate heard as a reference the words it will be registered with", async () => {
+  const native = {
+    type: "speech",
+    irodoriV5: true,
+    baseUrl: "http://tts.invalid",
+    steps: 40,
+  };
+  const dir = mkdtempSync(join(tmpdir(), "mini-candidate-"));
+  const referencePath = join(dir, "candidate.wav");
+  writeFileSync(referencePath, mockWav());
+  const uploads = [];
+  const bodies = [];
+  const fetchImpl = async (url, request) => {
+    if (String(url).endsWith("/v1/models"))
+      return Response.json({
+        data: [
+          {
+            id: "irodori-tts-v5",
+            speech: {
+              task: "synthesis",
+              voices: [{ name: "none" }, ...uploads],
+              options: V5_OPTIONS.map((name) => ({ name })),
+            },
+          },
+        ],
+      });
+    if (String(url).endsWith("/speech/voices")) {
+      uploads.push({
+        name: request.body.get("name"),
+        transcript: request.body.get("transcript"),
+      });
+      return Response.json({});
+    }
+    bodies.push(JSON.parse(request.body));
+    return new Response(mockWav());
+  };
+  const words = "やあ、来てくれたんだね！";
+  try {
+    for (const referenceTranscript of [words, words, undefined])
+      await synthesize("こんにちは。", { ...voice, voiceId: "none" }, native, {
+        fetchImpl,
+        referencePath,
+        referenceTranscript,
+      });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // The same recording with other words is another voice on the server.
+  assert.deepEqual(
+    uploads.map((u) => u.transcript),
+    [words, null],
+  );
+  assert.match(uploads[0].name, /^trial-[0-9a-f]{24}$/);
+  assert.notEqual(uploads[0].name, uploads[1].name);
+  assert.deepEqual(
+    bodies.map((b) => [b.voice, b.seed, b.voice_caption]),
+    [
+      [uploads[0].name, 1, undefined],
+      [uploads[0].name, 1, undefined],
+      [uploads[1].name, 1, undefined],
+    ],
+  );
 });
 
 test("native v5 sends PDD neither the steps nor the guidance's scales a voice has saved, and asks for the faster decoder", async () => {
@@ -547,7 +662,7 @@ test("native v5 sends PDD neither the steps nor the guidance's scales a voice ha
   };
   assert.deepEqual(bodies, [
     { ...common, voice: "none", seed: 1, voice_caption: voice.caption },
-    { ...common, voice: voice.voiceId },
+    { ...common, voice: voice.voiceId, seed: 1 },
   ]);
 });
 

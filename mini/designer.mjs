@@ -9,6 +9,7 @@
 import { randomBytes } from "node:crypto";
 import { check } from "../src/contracts.mjs";
 import { hasReferenceVoice } from "../src/provider.mjs";
+import { referenceTranscript } from "../src/chat-voices.mjs";
 import { encodeOggOpus, loadOpus } from "../src/audio-format.mjs";
 import { currentVoiceConstraints } from "../src/voice-constraints.mjs";
 import {
@@ -83,6 +84,14 @@ const plain = (content, extra = {}) => ({
 const collator = new Intl.Collator("ja");
 // Discord takes about this much in one message; more is sent as Opus.
 const UPLOAD_LIMIT = 8 * 1024 * 1024;
+// 基本設定's choice of the seed a v5 voice reads the game's lines with.
+const SEED_LABEL = "ゲームのセリフを読むseed";
+const SEED_CHOICES = Object.freeze({
+  fixed: "声を作ったときのseed",
+  random: "毎回ランダム",
+});
+// The fields of the forms that are a choice, not a text field.
+const CHOICES = ["seedMode", "emotionBoost"];
 const opusCache = new WeakMap();
 // A select menu holds 25 choices.
 const LIST_SIZE = 25;
@@ -438,19 +447,9 @@ export class VoiceDesigner {
             ],
             sample,
             speed,
-            ...(this.tuning().steps
-              ? [
-                  [
-                    "v5Steps",
-                    "生成ステップ数（空欄または1〜100）",
-                    {
-                      max: 3,
-                      value: v.v5Steps,
-                      placeholder: `空欄なら起動設定（${this.launchSteps(s)}）`,
-                    },
-                  ],
-                ]
-              : []),
+            // The seed of the game's lines, a choice of two. Every voice is
+            // read in the steps of the launch.
+            ["seedMode", SEED_LABEL, {}],
           ]
         : [caption, ...(s.kind === "drama3" ? [] : [speed]), sample];
     return [
@@ -463,15 +462,12 @@ export class VoiceDesigner {
       ...(s.kind === "v4" ? [["emotionBoost", "感情ブースト", {}]] : []),
     ];
   }
-  launchSteps(s) {
-    return s.provider.steps ?? 40;
-  }
   // The values a form was sent with, read by the fields it showed.
   values(s, form, i) {
     return Object.fromEntries(
       this.fields(s, form).map(([key]) => [
         key,
-        key === "emotionBoost"
+        CHOICES.includes(key)
           ? i.fields.getStringSelectValues(key)[0]
           : i.fields.getTextInputValue(key),
       ]),
@@ -524,7 +520,30 @@ export class VoiceDesigner {
           "basicSave",
           "基本設定",
           this.fields(s, "basic").map(([key, label, options]) =>
-            input(key, label, options),
+            key === "seedMode"
+              ? {
+                  type: 18,
+                  label,
+                  description:
+                    "ランダムにすると、セリフごとに声の質が変わることがあります。この画面の試聴と［別のセリフ］は、いつも候補のseedで読みます。",
+                  component: {
+                    type: 3,
+                    custom_id: key,
+                    options: [
+                      {
+                        label: SEED_CHOICES.fixed,
+                        value: "fixed",
+                        default: !d.voice.seedRandom,
+                      },
+                      {
+                        label: SEED_CHOICES.random,
+                        value: "random",
+                        default: !!d.voice.seedRandom,
+                      },
+                    ],
+                  },
+                }
+              : input(key, label, options),
           ),
         );
       case "advanced":
@@ -633,9 +652,12 @@ export class VoiceDesigner {
       case "advancedSave": {
         const form = action.slice(0, -4);
         const values = this.values(s, form, i);
+        const random = d.voice.seedRandom;
         const changed =
           form === "basic" ? d.setBasic(values) : d.setAdvanced(values);
         if (changed || d.failed || !d.preview) this.make(s);
+        else if (d.voice.seedRandom !== random)
+          s.notice = `ゲームのセリフを「${SEED_CHOICES[d.voice.seedRandom ? "random" : "fixed"]}」で読みます。この画面の声は変わりません。`;
         else s.notice = "設定は変わっていません。";
         return;
       }
@@ -930,8 +952,14 @@ export class VoiceDesigner {
         this.engine.preview(text, d.previewVoice(p.voice), {
           registrationId: `designer-${s.id}`,
           fixedSeed: true,
-          // A preview made from its description is its own reference.
-          candidateWav: d.usesReference(p.voice) ? undefined : p.wav,
+          // A preview made from its description is its own reference, with
+          // the words it is registered with.
+          ...(d.usesReference(p.voice)
+            ? {}
+            : {
+                candidateWav: p.wav,
+                candidateTranscript: referenceTranscript(p.line, true),
+              }),
           provider: s.provider,
           signal: AbortSignal.any([s.controller.signal, job.controller.signal]),
           onStart: () => {
@@ -1331,7 +1359,7 @@ export class VoiceDesigner {
       ...(s.kind === "drama3"
         ? []
         : [
-            `話す速度：${v.speed}${s.kind === "v5" && this.tuning().steps ? `／生成ステップ数：${v.v5Steps ?? `起動設定（${this.launchSteps(s)}）`}` : ""}`,
+            `話す速度：${v.speed}${s.kind === "v5" ? `／ゲームのseed：${SEED_CHOICES[v.seedRandom ? "random" : "fixed"]}` : ""}`,
           ]),
       ...(cfg ? [`CFG：${cfg}`] : []),
     ];
