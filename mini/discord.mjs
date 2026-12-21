@@ -9,7 +9,8 @@ import {
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { HELP_TOPICS, helpText } from "./help.mjs";
 import { VoiceDesigner } from "./designer.mjs";
-import { VoiceImports, receive } from "./voice-import.mjs";
+import { VoiceImports, receive, receiveFiles } from "./voice-import.mjs";
+import { PACKAGE_EXTENSIONS, PACKAGE_LIMIT } from "../src/voice-package.mjs";
 
 // Everything Bridge Mini is operated with: five subcommands, a Collector
 // approval button, buttons that start a voice design and the list's pages.
@@ -130,9 +131,12 @@ export const V5_COMMAND = {
 };
 
 // A voice brought in waits this long for the one who ran join to confirm
-// it, and no more than this many wait at once.
+// it, and no more than this many wait at once. Posts with a file are taken
+// one at a time, with no more than POSTS_WAITING behind the one taken.
 export const IMPORT_TTL_MS = 5 * 60000;
 const IMPORT_PENDING_MAX = 5;
+const POSTS_WAITING = 3;
+const POSTS_REMEMBERED = 256;
 
 const EPHEMERAL = 64;
 const row = (...components) => ({ type: 1, components });
@@ -241,6 +245,11 @@ export class MiniDiscord {
     this.pendingImports = new Map();
     this.importSession = null;
     this.importGeneration = Symbol();
+    // Posts already taken, so that one delivered again is not taken twice.
+    this.seenPosts = new Set();
+    this.postQueue = Promise.resolve();
+    this.postsWaiting = 0;
+    this.onMessage = (m) => this.receivePost(m);
     this.started = Date.now();
     this.channel = null;
     this.owner = null;
@@ -282,6 +291,8 @@ export class MiniDiscord {
       const bot = await createBot({
         ...options,
         designSettings: () => ({ enabled: false }),
+        // v5 takes a .tvoice posted with a mention of the bot.
+        guildMessages: Boolean(this.imports),
       });
       await this.attach(bot);
       return bot;
@@ -292,8 +303,10 @@ export class MiniDiscord {
     if (this.bot) void this.voiceDesigner.endAll("reconnect");
     this.resetImport();
     this.bot?.client.off("interactionCreate", this.onInteraction);
+    this.bot?.client.off("messageCreate", this.onMessage);
     this.bot = bot;
     bot.client.on("interactionCreate", this.onInteraction);
+    if (this.imports) bot.client.on("messageCreate", this.onMessage);
     try {
       await bot.client.application?.commands.set([
         this.family === "irodori-v5" ? V5_COMMAND : COMMAND,
@@ -312,6 +325,7 @@ export class MiniDiscord {
     this.engine.off("unread", this.onUnread);
     this.engine.off("recovered", this.onRecovered);
     this.bot?.client.off("interactionCreate", this.onInteraction);
+    this.bot?.client.off("messageCreate", this.onMessage);
   }
 
   async post(payload) {
@@ -894,22 +908,25 @@ export class MiniDiscord {
     }
     check(action === "save" || action === "cancel", "未対応の操作です", 400);
     check(
-      pending.reviewed,
+      pending.reviewed || action === "cancel",
       "先に「確認する」を押して、参照音声を聴いてください",
       409,
     );
     this.takePendingImport(id);
     if (action === "cancel") {
+      const declined = "この声の取り込みは見送られました。";
+      // 見送る under the post in the channel rewrites that post itself.
+      if (pending.message && i.message?.id === pending.message.id) {
+        await i.update(plain(declined, { components: [] }));
+        return;
+      }
       await i.update(
         plain("取り込みをキャンセルしました。", {
           components: [],
           attachments: [],
         }),
       );
-      await this.settleImportPost(
-        pending,
-        "この声の取り込みは見送られました。",
-      );
+      await this.settleImportPost(pending, declined);
       return;
     }
     await i.update(
@@ -935,6 +952,109 @@ export class MiniDiscord {
       pending,
       `**${safe(pending.preview.name)}** の声を登録しました。`,
     );
+  }
+
+  // A post in join's channel that mentions the bot, with one .tvoice: the
+  // voice then waits for the one who ran join, as one sent by /bridge
+  // import does. Nothing else of a post is read, its words least of all.
+  receivePost(m) {
+    const session = this.importSession;
+    const me = this.bot?.client.user?.id;
+    if (
+      !this.imports ||
+      !session ||
+      !me ||
+      !m.guildId ||
+      m.guildId !== session.guild ||
+      m.channelId !== session.channel ||
+      m.author?.bot ||
+      m.webhookId ||
+      m.system ||
+      !m.mentions?.users?.has?.(me) ||
+      !(m.createdTimestamp >= session.started) ||
+      this.seenPosts.has(m.id)
+    )
+      return;
+    this.seenPosts.add(m.id);
+    if (this.seenPosts.size > POSTS_REMEMBERED)
+      this.seenPosts.delete(this.seenPosts.values().next().value);
+    if (this.postsWaiting > POSTS_WAITING) {
+      void this.replyToPost(
+        m,
+        "ほかの声を受け取っている最中です。少し待ってから、もう一度添付して送ってください。",
+      );
+      return;
+    }
+    this.postsWaiting++;
+    this.postQueue = this.postQueue
+      .then(() => this.acceptPost(m, session))
+      .catch((error) =>
+        this.replyToPost(
+          m,
+          `${error.status ? String(error.message).replace(/。$/, "") : "声を受け取れませんでした"}。ブラウザで書き出した .tvoice を、もう一度 Bot をメンションして添付してください（音声担当は /bridge import でも登録できます）。`,
+        ),
+      )
+      .finally(() => this.postsWaiting--);
+  }
+  async replyToPost(m, content, extra = {}) {
+    try {
+      return await m.reply(plain(content, extra));
+    } catch {
+      this.log("Discordの投稿に返信できませんでした");
+      return null;
+    }
+  }
+  async acceptPost(m, session) {
+    const authorize = () => {
+      check(
+        session === this.importSession &&
+          this.bot?.status().state === "connected" &&
+          this.engine.config.provider.irodoriV5,
+        "読み上げの接続が変わりました",
+        409,
+      );
+      this.requireTts();
+    };
+    authorize();
+    const files = [...(m.attachments?.values?.() ?? [])];
+    check(
+      files.length === 1 && PACKAGE_EXTENSIONS.test(files[0].name ?? ""),
+      "`.tvoice` ファイルを1件だけ添付してください",
+    );
+    check(
+      files[0].size > 0 && files[0].size <= PACKAGE_LIMIT,
+      "ファイルが大きすぎます（10 MiBまで）",
+    );
+    const pkg = await receiveFiles(files[0], null, this.attachmentFetch);
+    authorize();
+    const preview = this.imports.preview(pkg);
+    if (this.imports.registered(pkg, preview.snapshot.character)) {
+      await this.replyToPost(
+        m,
+        `**${safe(preview.name)}** には、この声がもう登録されています。`,
+      );
+      return;
+    }
+    const pending = this.addPendingImport({
+      session,
+      preview,
+      reviewed: false,
+    });
+    const posted = await this.replyToPost(
+      m,
+      `**${safe(preview.name)}** の声「${safe(pkg.base.name)}」を受け取りました。音声担当（/bridge join を実行した人）が5分以内に「確認する」で聴いてから登録します。`,
+      {
+        components: [
+          row(
+            button(`mini:import:${pending.id}:review`, "確認する", 1),
+            button(`mini:import:${pending.id}:cancel`, "見送る"),
+          ),
+        ],
+      },
+    );
+    if (posted && this.pendingImports.get(pending.id) === pending)
+      pending.message = posted;
+    else this.takePendingImport(pending.id);
   }
 
   async pair(i, id, action) {

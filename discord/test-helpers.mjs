@@ -116,7 +116,7 @@ export function fakeDiscord({ autoReady = true, autoIdle = true } = {}) {
   }
   const deps = {
     Client,
-    GatewayIntentBits: { Guilds: 1, GuildVoiceStates: 2 },
+    GatewayIntentBits: { Guilds: 1, GuildVoiceStates: 2, GuildMessages: 512 },
     Events: { ClientReady: "ready" },
     ChannelType: { GuildVoice: 2 },
     PermissionFlagsBits: { ViewChannel: 1, Connect: 2, Speak: 4 },

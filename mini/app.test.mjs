@@ -1789,3 +1789,201 @@ test("v4 has no /bridge import", async (t) => {
   const asked = await command("import");
   assert.match(asked.replies[0].content, /Irodori v5 のときだけ/);
 });
+
+// A post in the channel, as Discord delivers one to the bot.
+function post(s, { files = [], mentions = ["123"], ...over } = {}) {
+  const replies = [];
+  const message = {
+    id: String(50000000000000000n + BigInt(++post.count)),
+    guildId: GUILD,
+    channelId: TEXT,
+    author: { id: "901", bot: false },
+    webhookId: null,
+    system: false,
+    createdTimestamp: Date.now(),
+    mentions: { users: new Map(mentions.map((id) => [id, { id }])) },
+    attachments: new Map(files.map((f, i) => [String(i), f])),
+    replies,
+    async reply(payload) {
+      const sent = {
+        id: String(60000000000000000n + BigInt(++post.count)),
+        payload,
+        async edit(next) {
+          sent.payload = { ...sent.payload, ...next };
+          return sent;
+        },
+      };
+      replies.push(sent);
+      return sent;
+    },
+    ...over,
+  };
+  s.mini.discord.bot.client.emit("messageCreate", message);
+  return message;
+}
+post.count = 0;
+
+test("a player's post that mentions the bot with a .tvoice waits for the one who ran join to hear and register it", async (t) => {
+  const s = await importSetup(t);
+  const { mini, command, files, pressIn, posts } = s;
+  await mini.login("token-1");
+  assert.deepEqual(s.fake.clients[0].options.intents, [1, 2, 512]);
+  const { bytes } = tvoice();
+  const file = () => files.attach("宿屋の主人.tvoice", bytes);
+
+  // Before join nothing is taken.
+  const early = post(s, { files: [file()] });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(early.replies.length, 0);
+  await command("join");
+
+  const sent = post(s, { files: [file()] });
+  await until(() => sent.replies.length);
+  const asked = sent.replies[0];
+  assert.match(
+    asked.payload.content,
+    /\*\*宿屋の主人\*\* の声「主人の声」を受け取りました/,
+  );
+  assert.deepEqual(asked.payload.allowedMentions, { parse: [] });
+  assert.equal(asked.payload.files, undefined, "the reference is not posted");
+  assert.deepEqual(
+    asked.payload.components[0].components.map((c) => c.label),
+    ["確認する", "見送る"],
+  );
+  // Registering needs the review first, and only the one who ran join can.
+  const stranger = await pressIn(asked.payload, "確認する", "901");
+  assert.match(stranger.replies[0].content, /\/bridge join を実行した人だけ/);
+  assert.equal(stranger.replies[0].flags, 64);
+
+  const reviewed = await pressIn(asked.payload, "確認する");
+  assert.equal(reviewed.deferFlags, 64);
+  const review = reviewed.replies.at(-1);
+  assert.match(
+    review.content,
+    /\*\*宿屋の主人\*\* に「主人の声」を登録しますか/,
+  );
+  assert.equal(review.files[0].name, "reference.wav");
+  assert.equal(s.character(IMPORTED), undefined, "nothing changes before 登録");
+  const saved = await pressIn(review, "登録");
+  assert.equal(saved.replies.at(-1).content, "声を登録しました");
+  assert.match(s.voiceOf(IMPORTED).voiceId, /^import-/);
+  assert.equal(asked.payload.content, "**宿屋の主人** の声を登録しました。");
+  assert.deepEqual(asked.payload.components, []);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(!posts.some((m) => m.payload.content.includes(IMPORTED)));
+
+  // Sent again, it is already the character's voice.
+  const again = post(s, { files: [file()] });
+  await until(() => again.replies.length);
+  assert.match(again.replies[0].payload.content, /もう登録されています/);
+});
+
+test("posts that do not mention this bot in join's channel with one .tvoice are not taken", async (t) => {
+  const s = await importSetup(t);
+  const { mini, command, files } = s;
+  await mini.login("token-1");
+  await command("join");
+  const file = () => files.attach("a.tvoice", tvoice().bytes);
+  const ignored = [
+    post(s, { files: [file()], mentions: [] }),
+    post(s, { files: [file()], mentions: ["999"] }),
+    post(s, { files: [file()], channelId: "22222222222222222" }),
+    post(s, { files: [file()], guildId: "33333333333333333" }),
+    post(s, { files: [file()], guildId: null }),
+    post(s, { files: [file()], webhookId: "44444444444444444" }),
+    post(s, { files: [file()], author: { id: "902", bot: true } }),
+    post(s, { files: [file()], createdTimestamp: Date.now() - 3600000 }),
+  ];
+  // The same post delivered twice is taken once.
+  const once = post(s, { files: [file()] });
+  s.mini.discord.bot.client.emit("messageCreate", once);
+  await until(() => once.replies.length);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(once.replies.length, 1);
+  for (const m of ignored) assert.equal(m.replies.length, 0);
+
+  // A post with two files, or another kind of file, is told how to send it.
+  const two = post(s, { files: [file(), file()] });
+  const other = post(s, { files: [files.attach("voice.zip", tvoice().bytes)] });
+  const none = post(s, { files: [] });
+  await until(
+    () => two.replies.length && other.replies.length && none.replies.length,
+  );
+  for (const m of [two, other, none])
+    assert.match(
+      m.replies[0].payload.content,
+      /\.tvoice` ファイルを1件だけ添付してください。.*もう一度 Bot をメンションして添付/,
+    );
+  assert.equal(s.character(IMPORTED), undefined);
+});
+
+test("a voice posted lapses unless confirmed: 見送る, a changed character, or leave", async (t) => {
+  const s = await importSetup(t);
+  const { mini, command, files, pressIn } = s;
+  await mini.login("token-1");
+  await command("join");
+  const send = async (over) => {
+    const m = post(s, {
+      files: [files.attach("a.tvoice", tvoice(over).bytes)],
+    });
+    await until(() => m.replies.length);
+    return m.replies[0];
+  };
+
+  const declined = await send();
+  const no = declined.payload.components[0].components.find(
+    (c) => c.label === "見送る",
+  );
+  const pressed = await s.send(
+    s.interaction({ customId: no.custom_id, message: declined }),
+  );
+  assert.equal(
+    pressed.replies[0].content,
+    "この声の取り込みは見送られました。",
+  );
+  assert.equal(s.character(IMPORTED), undefined);
+
+  // The character changes between the review and 登録.
+  ensureCharacter(mini.app.store, IMPORTED);
+  const changed = await send();
+  const review = (await pressIn(changed.payload, "確認する")).replies.at(-1);
+  giveVoice(mini, IMPORTED);
+  const refused = await pressIn(review, "登録");
+  assert.match(refused.replies.at(-1).content, /他の人が変更しています/);
+  // The voice it was given in between stays.
+  assert.equal(s.voiceOf(IMPORTED).voiceId, "none");
+  assert.match(changed.payload.content, /登録できませんでした/);
+
+  const waiting = await send();
+  await command("leave");
+  const late = await pressIn(waiting.payload, "確認する");
+  assert.match(late.replies[0].content, /期限が切れたか、もう操作済み/);
+});
+
+test("the same .tvoice registers the same voice by a post and by /bridge import", async (t) => {
+  const { bytes } = tvoice();
+  const settings = async (way) => {
+    const s = await importSetup(t);
+    await s.mini.login("token-1");
+    await s.command("join");
+    const file = s.files.attach("a.tvoice", bytes);
+    let review;
+    if (way === "post") {
+      const m = post(s, { files: [file] });
+      await until(() => m.replies.length);
+      review = (await s.pressIn(m.replies[0].payload, "確認する")).replies.at(
+        -1,
+      );
+    } else review = (await s.importCommand(file)).replies.at(-1);
+    await s.pressIn(review, "登録");
+    const { id, voiceId, ...rest } = s.voiceOf(IMPORTED);
+    assert.match(voiceId, /^import-/);
+    const wav = s.mini.app.engine.references.store.wav(voiceId);
+    return { rest, review: review.content, wav: Buffer.from(wav) };
+  };
+  const byPost = await settings("post");
+  const byCommand = await settings("command");
+  assert.deepEqual(byPost.rest, byCommand.rest);
+  assert.equal(byPost.review, byCommand.review);
+  assert.deepEqual(byPost.wav, byCommand.wav);
+});

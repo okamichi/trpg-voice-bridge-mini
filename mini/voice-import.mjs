@@ -136,6 +136,26 @@ export class VoiceImports {
     const provider = structuredClone(this.engine.config.provider);
     return { pkg, name, snapshot, provider };
   }
+  // Whether this file's voice is the one the character has now. A packageId
+  // seen with other contents is refused.
+  registered(pkg, character) {
+    const rows = this.db
+      .prepare("SELECT * FROM voice_imports WHERE packageId=?")
+      .all(pkg.packageId);
+    check(
+      rows.every((r) => r.digest === pkg.digest),
+      "同じ packageId で中身が違うファイルです。ブラウザで書き出し直してください",
+    );
+    return (
+      !!character &&
+      rows.some(
+        (r) =>
+          r.profileId &&
+          r.characterId === character.id &&
+          r.profileId === character.voiceProfileId,
+      )
+    );
+  }
   // Registers a confirmed preview. authorize() throws when the one who
   // confirmed may no longer; it is asked again before every step, with the
   // character and the connection as they were shown. onOrder hears the
@@ -160,22 +180,7 @@ export class VoiceImports {
       voiceProfileId: null,
       bindings: [],
     };
-    const rows = this.db
-      .prepare("SELECT * FROM voice_imports WHERE packageId=?")
-      .all(pkg.packageId);
-    check(
-      rows.every((r) => r.digest === pkg.digest),
-      "同じ packageId で中身が違うファイルです。ブラウザで書き出し直してください",
-    );
-    if (
-      rows.some(
-        (r) =>
-          r.profileId &&
-          r.characterId === character.id &&
-          r.profileId === character.voiceProfileId,
-      )
-    )
-      return "この声は登録済みです";
+    if (this.registered(pkg, character)) return "この声は登録済みです";
     const referenceId = "import-" + randomUUID();
     const imported = {
       referenceId,
