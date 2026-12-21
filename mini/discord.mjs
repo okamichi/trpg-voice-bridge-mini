@@ -9,6 +9,7 @@ import {
 import { ensureCharacter, findByName, normalizeName } from "./identity.mjs";
 import { HELP_TOPICS, helpText } from "./help.mjs";
 import { VoiceDesigner } from "./designer.mjs";
+import { VoiceImports, receive } from "./voice-import.mjs";
 
 // Everything Bridge Mini is operated with: five subcommands, a Collector
 // approval button, buttons that start a voice design and the list's pages.
@@ -80,21 +81,58 @@ export const COMMAND = {
   ],
 };
 
+// v5 alone takes a voice made in the browser designer (designer-web/).
+export const IMPORT_COMMAND = {
+  type: 1,
+  name: "import",
+  description: "ブラウザの声づくりで作った声（.tvoice）を登録します",
+  options: [
+    {
+      type: 11,
+      name: "file",
+      description: ".tvoice ファイル（または voice.json）",
+      required: true,
+    },
+    {
+      type: 3,
+      name: "character",
+      description: "登録するキャラ名（省略するとファイルのキャラ名）",
+      required: false,
+      autocomplete: true,
+      max_length: 200,
+    },
+    {
+      type: 11,
+      name: "wav",
+      description: "file に voice.json を指定したときの参照WAV",
+      required: false,
+    },
+  ],
+};
+
 export const V5_COMMAND = {
   ...COMMAND,
-  options: COMMAND.options.map((option) =>
+  options: COMMAND.options.flatMap((option) =>
     option.name === "voice"
-      ? {
-          ...option,
-          options: option.options.map((o) =>
-            o.name === "description"
-              ? { ...o, description: voiceDescription(CAPTION_LABELS.v5) }
-              : o,
-          ),
-        }
-      : option,
+      ? [
+          {
+            ...option,
+            options: option.options.map((o) =>
+              o.name === "description"
+                ? { ...o, description: voiceDescription(CAPTION_LABELS.v5) }
+                : o,
+            ),
+          },
+          IMPORT_COMMAND,
+        ]
+      : [option],
   ),
 };
+
+// A voice brought in waits this long for the one who ran join to confirm
+// it, and no more than this many wait at once.
+export const IMPORT_TTL_MS = 5 * 60000;
+const IMPORT_PENDING_MAX = 5;
 
 const EPHEMERAL = 64;
 const row = (...components) => ({ type: 1, components });
@@ -189,10 +227,20 @@ export class MiniDiscord {
     pairingPollMs = 1000,
     // The clock, limits and LLM of the voice design, for tests.
     designerOptions = {},
+    // How Discord's attachments are fetched, for tests.
+    attachmentFetch = fetch,
   }) {
-    Object.assign(this, { app, tts, family, tuning, log });
+    Object.assign(this, { app, tts, family, tuning, log, attachmentFetch });
     this.engine = app.engine;
     this.store = app.store;
+    // Voices brought in as files (mini/voice-import.mjs): v5 only. Each
+    // waits in pendingImports for the one who ran join, in the session they
+    // ran it in.
+    if (family === "irodori-v5")
+      this.imports = new VoiceImports(this.engine, log);
+    this.pendingImports = new Map();
+    this.importSession = null;
+    this.importGeneration = Symbol();
     this.started = Date.now();
     this.channel = null;
     this.owner = null;
@@ -242,6 +290,7 @@ export class MiniDiscord {
   async attach(bot) {
     // A conversation does not outlive the bot it was started with.
     if (this.bot) void this.voiceDesigner.endAll("reconnect");
+    this.resetImport();
     this.bot?.client.off("interactionCreate", this.onInteraction);
     this.bot = bot;
     bot.client.on("interactionCreate", this.onInteraction);
@@ -257,6 +306,7 @@ export class MiniDiscord {
   }
   close() {
     void this.voiceDesigner.close();
+    this.resetImport();
     clearInterval(this.timer);
     this.engine.off("notification", this.onNotification);
     this.engine.off("unread", this.onUnread);
@@ -437,6 +487,9 @@ export class MiniDiscord {
     );
   }
   async join(i) {
+    // A join starts a new session: voices waiting for the last one lapse.
+    this.resetImport();
+    const generation = this.importGeneration;
     await i.deferReply();
     const voice = i.member?.voice?.channel;
     check(voice, "先にボイスチャンネルに入ってから実行してください");
@@ -458,6 +511,13 @@ export class MiniDiscord {
       `ボイスチャンネルに接続できませんでした。${data.error || "Botの権限を確認してください"}`,
       502,
     );
+    if (generation === this.importGeneration)
+      this.importSession = {
+        started: Date.now(),
+        owner: i.user.id,
+        guild: i.guildId,
+        channel: i.channelId,
+      };
     this.engine.accepting = true;
     this.engine.pump();
     const online = [...this.engine.collectors.values()].filter(
@@ -494,6 +554,7 @@ export class MiniDiscord {
     return hints[this.hints++ % hints.length];
   }
   async leave(i) {
+    this.resetImport();
     await i.deferReply();
     await this.extension.admin({ method: "POST", path: "disconnect" });
     this.engine.reset();
@@ -694,6 +755,188 @@ export class MiniDiscord {
     check(made.enabled, "キャラが無効です");
     await this.newVoice(i, made);
   }
+  // ---- voices brought in as files ----
+
+  resetImport() {
+    for (const pending of this.pendingImports.values())
+      clearTimeout(pending.timer);
+    this.pendingImports.clear();
+    this.importSession = null;
+    this.importGeneration = Symbol();
+  }
+  // Only the one who ran join, in the channel they ran it in, while the bot
+  // is connected, may bring a voice in or confirm one.
+  authorizeImport(i, session) {
+    check(
+      this.imports && this.engine.config.provider.irodoriV5,
+      "声の取り込みは Irodori v5 のときだけ使えます",
+    );
+    check(
+      session &&
+        session === this.importSession &&
+        session.owner === i.user.id &&
+        session.guild === i.guildId &&
+        session.channel === i.channelId &&
+        this.bot?.status().state === "connected",
+      "声を登録できるのは、/bridge join を実行した人だけです。読み上げ中に、同じテキストチャンネルで操作してください",
+      403,
+    );
+    this.requireTts();
+  }
+  // Keeps a preview until it is confirmed, cancelled, or its time is up.
+  // message is the channel's post that asked for it, if one did.
+  addPendingImport({ session, preview, reviewed, message = null }) {
+    check(
+      this.pendingImports.size < IMPORT_PENDING_MAX,
+      "確認を待っている声が多すぎます。先に登録するかキャンセルしてください",
+      429,
+    );
+    const id = randomBytes(12).toString("hex");
+    const pending = { id, session, preview, reviewed, message };
+    pending.timer = setTimeout(() => {
+      if (this.pendingImports.get(id) !== pending) return;
+      this.pendingImports.delete(id);
+      void this.settleImportPost(
+        pending,
+        "確認の期限（5分）が切れました。もう一度ファイルを添付して送ってください。",
+      );
+    }, IMPORT_TTL_MS);
+    pending.timer.unref?.();
+    this.pendingImports.set(id, pending);
+    return pending;
+  }
+  takePendingImport(id) {
+    const pending = this.pendingImports.get(id);
+    clearTimeout(pending?.timer);
+    this.pendingImports.delete(id);
+    return pending;
+  }
+  // Rewrites the channel's post a voice came with to say how it ended.
+  async settleImportPost(pending, content) {
+    try {
+      await pending.message?.edit(plain(content, { components: [] }));
+    } catch {
+      this.log("Discordの取り込みの投稿を更新できませんでした");
+    }
+  }
+  // What the one confirming sees: the character, the voice it would
+  // replace, the description and the reference to listen to.
+  importReview(pending) {
+    const { pkg, name, snapshot } = pending.preview;
+    const old = snapshot.voice;
+    return plain(
+      [
+        `**${safe(name)}** に「${safe(pkg.base.name)}」を登録しますか？（5分以内）`,
+        old
+          ? `いまの声「${safe(old.name)}」を上書きします。`
+          : snapshot.character
+            ? "このキャラには、まだ声がありません。"
+            : "新しいキャラとして追加します。キャラ名が VTT での名前と同じか確かめてください。",
+        `声の説明：${safe(pkg.base.caption)}`,
+        `参照音声の台詞：${safe(pkg.transcript)}`,
+      ].join("\n"),
+      {
+        files: [{ attachment: pkg.wav, name: "reference.wav" }],
+        components: [
+          row(
+            button(
+              `mini:import:${pending.id}:save`,
+              old ? "上書き登録" : "登録",
+              old ? 4 : 3,
+            ),
+            button(`mini:import:${pending.id}:cancel`, "キャンセル"),
+          ),
+        ],
+      },
+    );
+  }
+  // /bridge import: everything is answered to the one who ran it alone.
+  async importFromCommand(i) {
+    const session = this.importSession;
+    this.authorizeImport(i, session);
+    await i.deferReply({ flags: EPHEMERAL });
+    const pkg = await receive(i.options, this.attachmentFetch);
+    this.authorizeImport(i, session);
+    const preview = this.imports.preview(
+      pkg,
+      i.options.getString("character") ?? undefined,
+    );
+    const pending = this.addPendingImport({ session, preview, reviewed: true });
+    await i.editReply(this.importReview(pending));
+  }
+  // The buttons of a voice brought in: review (under a post in the
+  // channel), save and cancel (in the review only the confirmer sees).
+  async answerImport(i, id, action) {
+    const pending = this.pendingImports.get(id);
+    check(
+      pending,
+      "確認の期限が切れたか、もう操作済みです。もう一度取り込んでください",
+      410,
+    );
+    const authorize = () => this.authorizeImport(i, pending.session);
+    authorize();
+    if (action === "review") {
+      await i.deferReply({ flags: EPHEMERAL });
+      authorize();
+      check(
+        this.pendingImports.get(id) === pending,
+        "確認の期限が切れたか、もう操作済みです",
+        410,
+      );
+      // The character as it is now, not as it was when the file came.
+      pending.preview = this.imports.preview(
+        pending.preview.pkg,
+        pending.preview.name,
+      );
+      pending.reviewed = true;
+      await i.editReply(this.importReview(pending));
+      return;
+    }
+    check(action === "save" || action === "cancel", "未対応の操作です", 400);
+    check(
+      pending.reviewed,
+      "先に「確認する」を押して、参照音声を聴いてください",
+      409,
+    );
+    this.takePendingImport(id);
+    if (action === "cancel") {
+      await i.update(
+        plain("取り込みをキャンセルしました。", {
+          components: [],
+          attachments: [],
+        }),
+      );
+      await this.settleImportPost(
+        pending,
+        "この声の取り込みは見送られました。",
+      );
+      return;
+    }
+    await i.update(
+      plain("登録しています…", { components: [], attachments: [] }),
+    );
+    let result;
+    try {
+      // The registration tells its result here alone, never in the channel.
+      result = await this.imports.commit(
+        pending.preview,
+        authorize,
+        (orderId) => this.quietJobs.add(orderId),
+      );
+    } catch (error) {
+      await this.settleImportPost(
+        pending,
+        "この声を登録できませんでした。音声担当に確かめてもらってください。",
+      );
+      throw error;
+    }
+    await i.editReply(plain(result));
+    await this.settleImportPost(
+      pending,
+      `**${safe(pending.preview.name)}** の声を登録しました。`,
+    );
+  }
+
   async pair(i, id, action) {
     check(
       i.user.id === this.owner,
@@ -748,6 +991,7 @@ export class MiniDiscord {
             ),
           );
         else if (sub === "voice") await this.voice(i);
+        else if (sub === "import") await this.importFromCommand(i);
         return;
       }
       if (i.customId?.startsWith("dz:")) {
@@ -756,7 +1000,8 @@ export class MiniDiscord {
       }
       const [prefix, kind, id, action] = (i.customId ?? "").split(":");
       if (prefix !== "mini") return;
-      if (kind === "pair") await this.pair(i, id, action);
+      if (kind === "import") await this.answerImport(i, id, action);
+      else if (kind === "pair") await this.pair(i, id, action);
       else if (kind === "list") await this.turnPage(i, id, action);
       // Declining the offer takes its buttons away; the voice stays as it is.
       else if (kind === "cancel") {

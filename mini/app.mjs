@@ -57,6 +57,8 @@ export function createMini({
   pairingPollMs,
   // The clock, limits and LLM of the voice design, for tests.
   designerOptions,
+  // How Discord's attachments are fetched (mini/voice-import.mjs), for tests.
+  attachmentFetch,
 }) {
   let discord, extension;
   // The greetings are kept as files and reused while their text and voice
@@ -118,6 +120,7 @@ export function createMini({
     log,
     pairingPollMs,
     designerOptions,
+    attachmentFetch,
   });
   discord.extension = extension;
   // Replaces the extension's designer, which follows Bridge's admin setting:

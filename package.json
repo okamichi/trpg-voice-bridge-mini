@@ -22,7 +22,8 @@
   },
   "dependencies": {
     "opusscript": "0.0.8",
-    "ws": "^8.22.0"
+    "ws": "^8.22.0",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
