@@ -1,2 +1,4 @@
 # packaging/version.mjs rewrites this with JSON.stringify.
 collector/manifest.json
+# irodori-wasm のビルド済みファイルをそのまま置いている（designer-web/vendor/irodori-wasm/README.md）
+designer-web/vendor/
