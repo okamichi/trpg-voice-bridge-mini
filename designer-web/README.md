@@ -27,6 +27,7 @@ npm run web:build
 
 - `_headers` を読むホスト（Cloudflare Pages、Netlify など）は、それで COOP/COEP を付けます
 - ヘッダーを付けられないホスト（GitHub Pages）では、`coi-sw.js` が付けます。初回だけページが 1 回再読み込みされます
+- このリポジトリの GitHub Pages には、`.github/workflows/pages.yml` が置きます。リリースを公開したときはそのタグの版を、手動で動かしたときは選んだブランチの版を、`<Pages の URL>/designer-web/` に置きます。リポジトリの設定で、Pages の Source を「GitHub Actions」にし、Environments の `github-pages` で `v*` のタグからの配信を許可しておきます
 
 ## モデル
 
