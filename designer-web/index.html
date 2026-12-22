@@ -58,6 +58,33 @@
           <button type="button" id="model-abort" class="secondary">中止</button>
         </div>
         <p id="model-error" class="notice error" hidden></p>
+        <details id="advanced">
+          <summary>詳細設定</summary>
+          <div class="field">
+            <label for="seed">最初の候補の seed（空欄なら毎回ランダム）</label>
+            <input id="seed" inputmode="numeric" autocomplete="off" />
+            <p class="hint">2 案目以降は、この seed に 1 ずつ足した値です。</p>
+          </div>
+          <div class="field">
+            <label for="threads">スレッド数</label>
+            <input id="threads" type="number" min="1" max="12" step="1" />
+            <p class="hint">変えると、次にモデルを読み込むときから使います。</p>
+          </div>
+          <div class="field">
+            <label for="decoder">codec の decoder（PDD のモデルだけ）</label>
+            <select id="decoder"></select>
+            <p class="hint">
+              v5-Small では、いつも元の decoder
+              を使います。変えると、次に作る候補と試聴から使います。
+            </p>
+          </div>
+          <div class="row">
+            <button type="button" id="remove-model" class="secondary">
+              保存済みモデルを削除
+            </button>
+          </div>
+          <p id="about" class="muted"></p>
+        </details>
       </section>
 
       <section id="voice" aria-labelledby="voice-title">
@@ -203,34 +230,6 @@
           </ol>
         </div>
       </section>
-
-      <details id="advanced">
-        <summary>詳細設定</summary>
-        <div class="field">
-          <label for="seed">最初の候補の seed（空欄なら毎回ランダム）</label>
-          <input id="seed" inputmode="numeric" autocomplete="off" />
-          <p class="hint">2 案目以降は、この seed に 1 ずつ足した値です。</p>
-        </div>
-        <div class="field">
-          <label for="threads">スレッド数</label>
-          <input id="threads" type="number" min="1" max="12" step="1" />
-          <p class="hint">変えると、次にモデルを読み込むときから使います。</p>
-        </div>
-        <div class="field">
-          <label for="decoder">codec の decoder（PDD のモデルだけ）</label>
-          <select id="decoder"></select>
-          <p class="hint">
-            v5-Small では、いつも元の decoder
-            を使います。変えると、次に作る候補と試聴から使います。
-          </p>
-        </div>
-        <div class="row">
-          <button type="button" id="remove-model" class="secondary">
-            保存済みモデルを削除
-          </button>
-        </div>
-        <p id="about" class="muted"></p>
-      </details>
     </main>
 
     <footer>
