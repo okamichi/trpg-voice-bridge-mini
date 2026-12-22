@@ -104,6 +104,10 @@ const info = {
   speech: speechInfo,
   node: process.version,
   target,
+  yauzl: JSON.parse(readFileSync(join(root, "node_modules/yauzl/package.json")))
+    .version,
+  pend: JSON.parse(readFileSync(join(root, "node_modules/pend/package.json")))
+    .version,
   ws: JSON.parse(readFileSync(join(root, "node_modules/ws/package.json")))
     .version,
   discord: JSON.parse(readFileSync(join(runtime, "package.json"))).dependencies,
@@ -177,7 +181,8 @@ function collectLicenses(dir, prefix) {
   }
 }
 collectLicenses(join(runtime, "node_modules"), "discord");
-collectLicenses(join(root, "node_modules/ws"), "ws");
+for (const dep of ["ws", "yauzl", "pend"])
+  collectLicenses(join(root, "node_modules", dep), dep);
 notices.push(...supplementLicenses(join(runtime, "node_modules"), licenses));
 mkdirSync(join(stage, "runtime/models"));
 cpSync(model, join(stage, "runtime/models", MINI_MODEL.file));
@@ -194,7 +199,7 @@ cpSync(join(root, "packaging/licenses/model"), join(licenses, "model"), {
 });
 writeFileSync(
   join(licenses, "THIRD-PARTY-NOTICES"),
-  `Node.js: Node.js-LICENSE\nIrodori-TTS tag catalog: Irodori-TTS-tags-LICENSE\nJapanese WordNet (reviewed v5 cue aliases): Japanese-WordNet-LICENSE\nBundled ws and external Discord production dependencies:\n${notices.sort().join("\n")}\nSupplement sources: supplemental-license-sources.json\nspeech.cpp and ggml: ../runtime/speech/speech.cpp-LICENSE, ../runtime/speech/ggml-LICENSE\nspeech.cpp vendor notices: ../runtime/speech/licenses/\nVoice model ${MINI_MODEL.file} (${MINI_MODEL.repository} at ${MINI_MODEL.revision}): model/NOTICE.txt, model/LICENSE-MIT, model/LICENSE-APACHE-2.0, model/LICENSE-modernbert-ja-310m\nVersions and integrity: runtime/discord/package-lock.json and build-info.json\n`,
+  `Node.js: Node.js-LICENSE\nIrodori-TTS tag catalog: Irodori-TTS-tags-LICENSE\nJapanese WordNet (reviewed v5 cue aliases): Japanese-WordNet-LICENSE\nBundled ws, yauzl, pend and external Discord production dependencies:\n${notices.sort().join("\n")}\nSupplement sources: supplemental-license-sources.json\nspeech.cpp and ggml: ../runtime/speech/speech.cpp-LICENSE, ../runtime/speech/ggml-LICENSE\nspeech.cpp vendor notices: ../runtime/speech/licenses/\nVoice model ${MINI_MODEL.file} (${MINI_MODEL.repository} at ${MINI_MODEL.revision}): model/NOTICE.txt, model/LICENSE-MIT, model/LICENSE-APACHE-2.0, model/LICENSE-modernbert-ja-310m\nVersions and integrity: runtime/discord/package-lock.json and build-info.json\n`,
 );
 execFileSync(exe, ["--self-test"], { cwd: work, stdio: "inherit" });
 assertPackagePrivacy(stage, root, upstreamBinaries);

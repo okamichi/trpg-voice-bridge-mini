@@ -50,6 +50,10 @@ export async function createBot({
   designAdvancedKeys,
   designLimit,
   designOthers,
+  // Bridge Mini reads the posts that mention its bot, for a voice file
+  // attached to one. Without the Message Content intent, Discord gives a
+  // post's attachments only when it mentions the bot; no post is cached.
+  guildMessages = false,
 }) {
   const d = deps ?? (await loadDependencies());
   const limits = {
@@ -62,7 +66,19 @@ export async function createBot({
     ...timeouts,
   };
   const client = new d.Client({
-    intents: [d.GatewayIntentBits.Guilds, d.GatewayIntentBits.GuildVoiceStates],
+    intents: [
+      d.GatewayIntentBits.Guilds,
+      d.GatewayIntentBits.GuildVoiceStates,
+      ...(guildMessages ? [d.GatewayIntentBits.GuildMessages] : []),
+    ],
+    ...(guildMessages && d.Options
+      ? {
+          makeCache: d.Options.cacheWithLimits({
+            ...d.Options.DefaultMakeCacheSettings,
+            MessageManager: 0,
+          }),
+        }
+      : {}),
   });
   const design = new VoiceDesign({
     client,

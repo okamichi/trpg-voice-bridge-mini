@@ -258,9 +258,16 @@ export class ChatVoices {
   // registers what its design heard. The caller's designer is used whether
   // or not designs for chat commands are enabled. Throws when it cannot start.
   // mode is the form Bridge's design opens with, for v5. reservation is the
-  // holder that reserved the name, if one did. done settles when the
+  // holder that reserved the name, if one did. imported registers a voice
+  // from a file (mini/voice-import.mjs): it names the reference and its
+  // words, records the import with the job, checks it is still wanted at
+  // each step, and saves the character it is for. done settles when the
   // registration has ended, however it ended.
-  design(character, designer, { caption = "", base, mode, reservation } = {}) {
+  design(
+    character,
+    designer,
+    { caption = "", base, mode, reservation, imported } = {},
+  ) {
     const { engine, store, records } = this;
     check(!this.closed, "アプリ終了中です", 503);
     check(designer, "声づくりを開始できません", 503);
@@ -304,7 +311,10 @@ export class ChatVoices {
       ...(caption ? { caption } : {}),
     };
     voiceSchema(voice);
-    store.transaction(() => records.write(job));
+    store.transaction(() => {
+      imported?.begin();
+      records.write(job);
+    });
     this.changed();
     const task = {
       job,
@@ -314,6 +324,7 @@ export class ChatVoices {
       controller: new AbortController(),
       designer,
       designMode: mode,
+      imported,
     };
     this.tasks.set(job.id, task);
     task.promise = this.run(task).finally(() => this.tasks.delete(job.id));
@@ -323,6 +334,7 @@ export class ChatVoices {
     return { orderId: job.id, done: task.promise };
   }
   valid(task) {
+    task.imported?.verify();
     task.controller.signal.throwIfAborted();
     check(
       !this.closed && running(this.records.get(task.job.id)),
@@ -398,7 +410,7 @@ export class ChatVoices {
       // without one, made from a description, registers what was heard.
       if (!task.designer || !hasReferenceVoice(task.voice.voiceId)) {
         stage = "register";
-        task.referenceId = `chat-${task.job.id}`;
+        task.referenceId = task.imported?.referenceId ?? `chat-${task.job.id}`;
         records.update(task.job.id, {
           status: "registering",
           referenceId: task.referenceId,
@@ -408,10 +420,11 @@ export class ChatVoices {
           provider: task.provider,
           voiceId: task.referenceId,
           wav,
-          transcript: referenceTranscript(
-            task.voice.sample,
-            task.provider.irodoriV5,
-          ),
+          // An imported voice is registered with the words its file says
+          // its reference speaks.
+          transcript:
+            task.imported?.transcript ??
+            referenceTranscript(task.voice.sample, task.provider.irodoriV5),
           wait: true,
           signal: task.controller.signal,
           before: () => {
@@ -425,6 +438,8 @@ export class ChatVoices {
       stage = "save";
       store.change((config) => {
         this.valid(task);
+        // An import adds the character it names, if new, in this change.
+        task.imported?.save(config, task.voice);
         const current = config.characters.find(
           (c) => c.id === task.character.id,
         );

@@ -10,9 +10,11 @@
     "version": "node packaging/version.mjs",
     "version:check": "node packaging/version.mjs --check",
     "start": "node mini.mjs",
-    "test": "node --test *.test.mjs src/*.test.mjs discord/*.test.mjs packaging/*.test.mjs mini/*.test.mjs",
+    "test": "node --test *.test.mjs src/*.test.mjs discord/*.test.mjs packaging/*.test.mjs mini/*.test.mjs designer-web/*.test.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "web:build": "node designer-web/build.mjs",
+    "web:serve": "node designer-web/serve.mjs",
     "package:speech": "node packaging/build-speech.mjs",
     "package:model": "node packaging/model.mjs",
     "package:build": "node packaging/build.mjs",
@@ -20,7 +22,8 @@
   },
   "dependencies": {
     "opusscript": "0.0.8",
-    "ws": "^8.22.0"
+    "ws": "^8.22.0",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

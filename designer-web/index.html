@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>声づくり — TRPG Voice Bridge Mini</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <script src="coi.js"></script>
+    <script type="module" src="src/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <p class="site">
+        <a href="https://github.com/okamichi/trpg-voice-bridge-mini"
+          >TRPG Voice Bridge Mini</a
+        >
+        — VTT のセリフを、キャラの声で Discord に読み上げるツール
+      </p>
+      <h1>声づくり <small>TRPG Voice Bridge Mini 用</small></h1>
+      <p>
+        声の説明からキャラの声を作り、Bridge Mini に登録できる
+        <code>.tvoice</code>
+        ファイルに書き出します。音声の合成はこのブラウザの中だけで行い、入力した文や音声はどこにも送りません。
+      </p>
+    </header>
+
+    <main>
+      <section id="env" aria-labelledby="env-title">
+        <h2 id="env-title">1. モデルの準備</h2>
+        <ul id="blockers" class="notice error" hidden></ul>
+        <p id="thread-status" class="muted"></p>
+        <div class="field">
+          <label for="model">モデル（精度の高い順）</label>
+          <select id="model"></select>
+          <p id="model-note" class="hint"></p>
+        </div>
+        <p id="model-status">モデルの状態を確かめています…</p>
+        <div class="row" id="model-actions">
+          <button type="button" id="download">モデルをダウンロード</button>
+          <label class="button secondary" for="model-file"
+            >手元の GGUF を選ぶ</label
+          >
+          <input type="file" id="model-file" accept=".gguf" hidden />
+          <label class="inline"
+            ><input type="checkbox" id="keep-file" />
+            選んだファイルをブラウザにも保存する</label
+          >
+        </div>
+        <p class="hint">
+          手元の GGUF は、大きさと SHA-256
+          からどのモデルかを見分けます。ブラウザに保存できるモデルは 1
+          つだけで、別のモデルを保存すると前のモデルは消えます。
+        </p>
+        <div id="model-progress" hidden>
+          <progress id="model-bar" max="1" value="0"></progress>
+          <span id="model-progress-text"></span>
+          <button type="button" id="model-abort" class="secondary">中止</button>
+        </div>
+        <p id="model-error" class="notice error" hidden></p>
+        <details id="advanced">
+          <summary>詳細設定</summary>
+          <div class="field">
+            <label for="seed">最初の候補の seed（空欄なら毎回ランダム）</label>
+            <input id="seed" inputmode="numeric" autocomplete="off" />
+            <p class="hint">2 案目以降は、この seed に 1 ずつ足した値です。</p>
+          </div>
+          <div class="field">
+            <label for="threads">スレッド数</label>
+            <input id="threads" type="number" min="1" max="12" step="1" />
+            <p class="hint">変えると、次にモデルを読み込むときから使います。</p>
+          </div>
+          <div class="field">
+            <label for="decoder">codec の decoder（PDD のモデルだけ）</label>
+            <select id="decoder"></select>
+            <p class="hint">
+              v5-Small では、いつも元の decoder
+              を使います。変えると、次に作る候補と試聴から使います。
+            </p>
+          </div>
+          <div class="row">
+            <button type="button" id="remove-model" class="secondary">
+              保存済みモデルを削除
+            </button>
+          </div>
+          <p id="about" class="muted"></p>
+        </details>
+      </section>
+
+      <section id="voice" aria-labelledby="voice-title">
+        <h2 id="voice-title">2. 声の説明と試聴する台詞</h2>
+        <div class="field">
+          <label for="character-name">キャラ名</label>
+          <input id="character-name" maxlength="200" autocomplete="off" />
+          <p class="hint">
+            VTT で使う名前と同じにしてください。違うと、Mini
+            では別のキャラとして登録されます。
+          </p>
+          <p class="field-error" data-for="characterName"></p>
+        </div>
+        <div class="field">
+          <label for="voice-name">声の名前</label>
+          <input id="voice-name" maxlength="200" autocomplete="off" />
+          <p class="hint">最初はキャラ名と同じです。変えてもかまいません。</p>
+          <p class="field-error" data-for="voiceName"></p>
+        </div>
+        <div class="field">
+          <label for="caption">声の説明</label>
+          <textarea
+            id="caption"
+            rows="3"
+            maxlength="1000"
+            placeholder="例：落ち着いた低い声の年配の男性。ゆっくりと、穏やかに話す。"
+          ></textarea>
+          <p class="hint">
+            声の高さ・年齢・性別・話し方などを自由に書きます。そのまま声の説明（voice
+            caption）として使います。
+          </p>
+          <p class="field-error" data-for="caption"></p>
+        </div>
+        <div class="field">
+          <label for="line">試聴する台詞</label>
+          <input id="line" maxlength="500" autocomplete="off" />
+          <p class="hint">
+            短い日本語の 1 行にしてください。選んだ候補の音声と台詞が、そのまま
+            Mini の参照音声になります。
+          </p>
+          <p class="field-error" data-for="line"></p>
+        </div>
+        <div class="field">
+          <label for="sample-style">試聴時の話し方（任意）</label>
+          <input
+            id="sample-style"
+            maxlength="200"
+            autocomplete="off"
+            placeholder="例：にこやかに、明るく"
+          />
+          <p class="field-error" data-for="sampleStyle"></p>
+        </div>
+        <div class="field">
+          <label for="style">普段の話し方（任意）</label>
+          <input
+            id="style"
+            maxlength="200"
+            autocomplete="off"
+            placeholder="例：ぶっきらぼうに、短く"
+          />
+          <p class="hint">
+            候補づくりには使いません。Mini に渡し、卓での読み上げに使います。
+          </p>
+          <p class="field-error" data-for="style"></p>
+        </div>
+      </section>
+
+      <section id="make" aria-labelledby="make-title">
+        <h2 id="make-title">3. 候補を作って選ぶ</h2>
+        <div class="row">
+          <label for="count">候補の数</label>
+          <select id="count">
+            <option value="1">1 案</option>
+            <option value="2" selected>2 案</option>
+            <option value="3">3 案</option>
+          </select>
+          <button type="button" id="generate">候補を作る</button>
+          <button type="button" id="stop" class="secondary" hidden>
+            止める
+          </button>
+        </div>
+        <p id="make-status" class="muted" aria-live="polite"></p>
+        <ol id="candidates" class="candidates"></ol>
+        <div class="row" id="adjust" hidden>
+          <button type="button" id="remake" class="secondary">
+            選んだ候補の seed で作り直す
+          </button>
+          <span class="hint"
+            >声の説明や台詞を変えて、選んだ候補と同じ seed
+            で作ります。新しい候補として並びます。</span
+          >
+        </div>
+      </section>
+
+      <section id="trial" aria-labelledby="trial-title" hidden>
+        <h2 id="trial-title">4. 選んだ声で別の台詞を試す</h2>
+        <p class="hint">
+          選んだ候補の音声を参照にして読みます。試しても、書き出す参照音声と台詞は変わりません。
+        </p>
+        <div class="field">
+          <label for="trial-line">台詞</label>
+          <input id="trial-line" maxlength="500" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="trial-style">話し方（任意）</label>
+          <input id="trial-style" maxlength="200" autocomplete="off" />
+        </div>
+        <div class="row">
+          <button type="button" id="try" class="secondary">この声で試す</button>
+          <span id="trial-status" class="muted" aria-live="polite"></span>
+        </div>
+        <audio id="trial-audio" controls hidden></audio>
+      </section>
+
+      <section id="export" aria-labelledby="export-title">
+        <h2 id="export-title">5. 書き出す</h2>
+        <button type="button" id="review" disabled>.tvoice を書き出す</button>
+        <div id="confirm" class="panel" hidden>
+          <h3>この内容で書き出します</h3>
+          <dl id="confirm-list"></dl>
+          <p id="export-error" class="notice error" hidden></p>
+          <div class="row">
+            <button type="button" id="save">保存する</button>
+            <button type="button" id="back" class="secondary">戻る</button>
+          </div>
+        </div>
+        <div id="saved" class="panel" hidden>
+          <h3><span id="saved-name"></span> を保存しました</h3>
+          <p>Discord で、次のどちらかの方法で登録します。</p>
+          <ol>
+            <li>
+              音声担当（<code>/bridge join</code> をした人）が
+              <code>/bridge import</code> を実行し、<code>file</code>
+              にこのファイルを添付します。登録先のキャラを変えるときは
+              <code>character</code> を指定します。
+            </li>
+            <li>
+              Mini が読み上げているテキストチャンネルで、メンバー候補から
+              <strong>@Mini の Bot</strong>
+              を選んでメンションし、同じ投稿にこのファイルを 1
+              件添付して送ります。音声担当が確認ボタンを押すと登録されます。
+            </li>
+          </ol>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <ul>
+        <li>
+          TRPG Voice Bridge Mini（<a
+            href="https://github.com/okamichi/trpg-voice-bridge-mini/blob/main/LICENSE"
+            >MIT License</a
+          >）
+        </li>
+        <li>
+          <a href="https://github.com/okamichi/trpg-voice-bridge-mini"
+            >GitHub</a
+          >
+        </li>
+        <li>
+          合成：<a href="https://github.com/ifritJP/irodori-wasm"
+            >irodori-wasm</a
+          >（<a href="vendor/irodori-wasm/LICENSE">Apache-2.0</a>）
+        </li>
+        <li>
+          モデル：<a href="https://huggingface.co/Aratako/Irodori-TTS-v5-Small"
+            >Irodori-TTS v5</a
+          >（MIT）
+        </li>
+      </ul>
+    </footer>
+  </body>
+</html>

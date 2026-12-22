@@ -14,6 +14,9 @@ export class ReferenceVoices {
     this.store = dataDir ? new ReferenceStore(dataDir) : null;
     this.operations = Promise.resolve();
     this.problems = new Map();
+    // References an import saved but has not tied to a voice yet
+    // (mini/voice-import.mjs): not listed, restored or read until it has.
+    this.hidden = new Set();
     this.restorations = new Map();
     this.queue = [];
     this.running = null;
@@ -32,12 +35,16 @@ export class ReferenceVoices {
     if (provider.irodoriV5) {
       const local = Object.keys(records)
         .filter(
-          (id) => id !== this.uploadingId && !issues.some((p) => p.id === id),
+          (id) =>
+            !this.hidden.has(id) &&
+            id !== this.uploadingId &&
+            !issues.some((p) => p.id === id),
         )
         .map((id) => ({ id, no_ref: false }));
       return [
         ...remote.voices.filter(
           (voice) =>
+            !this.hidden.has(voice.id) &&
             !local.some(({ id }) => id === voice.id) &&
             !(
               provider.type === "speech" &&
@@ -182,6 +189,7 @@ export class ReferenceVoices {
   async prepare(provider, signal, voiceId) {
     check(!this.closed, "アプリ終了中です", 503);
     signal = this.signal(signal);
+    check(!this.hidden.has(voiceId), "未確定の参照音声です", 409);
     const initial = this.scan(provider);
     if (provider.irodoriV5 && provider.type !== "speech") {
       const issue = initial.issues.find((item) => item.id === voiceId);
@@ -205,7 +213,9 @@ export class ReferenceVoices {
         state: "running",
         completed: 0,
         total: Object.keys(initial.records).filter((id) =>
-          voiceId ? id === voiceId : id !== this.uploadingId,
+          voiceId
+            ? id === voiceId
+            : id !== this.uploadingId && !this.hidden.has(id),
         ).length,
         failed: 0,
       };
@@ -226,7 +236,9 @@ export class ReferenceVoices {
           409,
         );
         const selected = Object.entries(records).filter(([id]) =>
-          voiceId ? id === voiceId : id !== this.uploadingId,
+          voiceId
+            ? id === voiceId
+            : id !== this.uploadingId && !this.hidden.has(id),
         );
         progress.total = selected.length;
         if (

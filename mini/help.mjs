@@ -48,6 +48,12 @@ const texts = (drama, v5, tuning = { steps: true, cfg: true }) => ({
     "- `/bridge join`：読み上げを始めます",
     "- `/bridge leave`：読み上げを止めて退出します",
     "- `/bridge voice`：キャラの声を作ります。説明を省くと、今の声を修正するか、新しく作るかを選べます",
+    ...(v5
+      ? [
+          "- `/bridge import`：ブラウザの声づくりで作った声（`.tvoice`）を登録します。`/bridge join` を実行した人が使います",
+          "- プレイヤーは、このテキストチャンネルで Mini の Bot をメンションし、`.tvoice` を1件添付して送ると、声を届けられます。`/bridge join` を実行した人が「確認する」で聴いてから登録します",
+        ]
+      : []),
     "- `/bridge list`：登録したキャラと声の一覧です。名前で絞り込めます",
     "- `/bridge help`：この説明です",
     "",

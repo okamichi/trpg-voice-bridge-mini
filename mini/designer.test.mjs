@@ -477,9 +477,12 @@ async function setup(
   };
 }
 
-test("/bridge voice tells what a description holds for the model; /bridge design is gone", () => {
+test("/bridge voice tells what a description holds for the model; v5 adds /bridge import; /bridge design is gone", () => {
   const names = (command) => command.options.map((o) => o.name);
-  assert.deepEqual(names(V5_COMMAND), names(COMMAND));
+  assert.deepEqual(
+    names(V5_COMMAND),
+    names(COMMAND).flatMap((n) => (n === "voice" ? [n, "import"] : [n])),
+  );
   assert.ok(!names(V5_COMMAND).includes("design"));
   const description = (command) =>
     command.options
