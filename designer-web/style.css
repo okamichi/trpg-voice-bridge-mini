@@ -40,7 +40,8 @@ body {
 }
 
 header,
-main {
+main,
+footer {
   max-width: 46rem;
   margin: 0 auto;
   padding: 0 1rem;
@@ -48,6 +49,30 @@ main {
 
 header {
   padding-top: 1.5rem;
+}
+
+.site {
+  margin: 0 0 0.25rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+footer {
+  margin-top: 2.5rem;
+  padding-top: 0.75rem;
+  padding-bottom: 1.5rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+footer ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 h1 {

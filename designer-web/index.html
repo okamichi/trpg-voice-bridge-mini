@@ -11,6 +11,12 @@
   </head>
   <body>
     <header>
+      <p class="site">
+        <a href="https://github.com/okamichi/trpg-voice-bridge-mini"
+          >TRPG Voice Bridge Mini</a
+        >
+        — VTT のセリフを、キャラの声で Discord に読み上げるツール
+      </p>
       <h1>声づくり <small>TRPG Voice Bridge Mini 用</small></h1>
       <p>
         声の説明からキャラの声を作り、Bridge Mini に登録できる
@@ -24,11 +30,14 @@
         <h2 id="env-title">1. モデルの準備</h2>
         <ul id="blockers" class="notice error" hidden></ul>
         <p id="thread-status" class="muted"></p>
+        <div class="field">
+          <label for="model">モデル（精度の高い順）</label>
+          <select id="model"></select>
+          <p id="model-note" class="hint"></p>
+        </div>
         <p id="model-status">モデルの状態を確かめています…</p>
         <div class="row" id="model-actions">
-          <button type="button" id="download">
-            モデルをダウンロード（約 1.66 GB）
-          </button>
+          <button type="button" id="download">モデルをダウンロード</button>
           <label class="button secondary" for="model-file"
             >手元の GGUF を選ぶ</label
           >
@@ -38,6 +47,11 @@
             選んだファイルをブラウザにも保存する</label
           >
         </div>
+        <p class="hint">
+          手元の GGUF は、大きさと SHA-256
+          からどのモデルかを見分けます。ブラウザに保存できるモデルは 1
+          つだけで、別のモデルを保存すると前のモデルは消えます。
+        </p>
         <div id="model-progress" hidden>
           <progress id="model-bar" max="1" value="0"></progress>
           <span id="model-progress-text"></span>
@@ -202,6 +216,14 @@
           <input id="threads" type="number" min="1" max="12" step="1" />
           <p class="hint">変えると、次にモデルを読み込むときから使います。</p>
         </div>
+        <div class="field">
+          <label for="decoder">codec の decoder（PDD のモデルだけ）</label>
+          <select id="decoder"></select>
+          <p class="hint">
+            v5-Small では、いつも元の decoder
+            を使います。変えると、次に作る候補と試聴から使います。
+          </p>
+        </div>
         <div class="row">
           <button type="button" id="remove-model" class="secondary">
             保存済みモデルを削除
@@ -210,5 +232,31 @@
         <p id="about" class="muted"></p>
       </details>
     </main>
+
+    <footer>
+      <ul>
+        <li>
+          TRPG Voice Bridge Mini（<a
+            href="https://github.com/okamichi/trpg-voice-bridge-mini/blob/main/LICENSE"
+            >MIT License</a
+          >）
+        </li>
+        <li>
+          <a href="https://github.com/okamichi/trpg-voice-bridge-mini"
+            >GitHub</a
+          >
+        </li>
+        <li>
+          合成：<a href="https://github.com/ifritJP/irodori-wasm"
+            >irodori-wasm</a
+          >（<a href="vendor/irodori-wasm/LICENSE">Apache-2.0</a>）
+        </li>
+        <li>
+          モデル：<a href="https://huggingface.co/Aratako/Irodori-TTS-v5-Small"
+            >Irodori-TTS v5</a
+          >（MIT）
+        </li>
+      </ul>
+    </footer>
   </body>
 </html>

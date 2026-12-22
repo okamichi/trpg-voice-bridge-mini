@@ -1,9 +1,11 @@
-// Keeps the model in the origin private file system (OPFS): downloads it, or
+// Keeps a model in the origin private file system (OPFS): downloads it, or
 // copies a file the player chose, checking its size and SHA-256 against the
 // pinned model as the bytes go by. A model counts as kept only once its
 // marker (<file>.ok, holding the SHA-256) is written after the check, so a
-// download cut short is never taken for the model.
+// download cut short is never taken for the model. The browser keeps one
+// model at a time: keeping another takes away what the folder held.
 import { Sha256 } from "./sha256.js";
+import { MODELS, modelById } from "./model.js";
 
 const DIR = "models";
 const PROGRESS_STEP = 16 * 1024 * 1024;
@@ -26,19 +28,38 @@ async function readMarker(d, model) {
   }
 }
 
-async function status(model) {
-  if (!navigator.storage?.getDirectory)
-    return { supported: false, kept: false };
-  const d = await dir();
-  let size = 0;
+async function fileSize(d, name) {
   try {
-    size = (await (await d.getFileHandle(model.file)).getFile()).size;
-  } catch {}
-  const marker = await readMarker(d, model);
-  const kept =
-    size === model.bytes &&
-    marker?.sha256 === model.sha256 &&
-    marker?.bytes === model.bytes;
+    return (await (await d.getFileHandle(name)).getFile()).size;
+  } catch {
+    return 0;
+  }
+}
+
+// kept: the id of the checked model the folder holds; partial: the id of a
+// model whose file is there but not checked (a download cut short); held:
+// the bytes of every file in the folder.
+async function status() {
+  if (!navigator.storage?.getDirectory)
+    return { supported: false, kept: null, partial: null };
+  const d = await dir();
+  let kept = null,
+    partial = null;
+  for (const m of MODELS) {
+    const size = await fileSize(d, m.file);
+    if (!size) continue;
+    const marker = await readMarker(d, m);
+    if (
+      size === m.bytes &&
+      marker?.sha256 === m.sha256 &&
+      marker?.bytes === m.bytes
+    )
+      kept ??= m.id;
+    else partial ??= m.id;
+  }
+  let held = 0;
+  for await (const h of d.values())
+    if (h.kind === "file") held += (await h.getFile()).size;
   let estimate = null;
   try {
     estimate = await navigator.storage.estimate();
@@ -46,8 +67,8 @@ async function status(model) {
   return {
     supported: true,
     kept,
-    partial: !kept && size > 0,
-    size,
+    partial,
+    held,
     quota: estimate?.quota ?? null,
     usage: estimate?.usage ?? null,
   };
@@ -57,6 +78,16 @@ async function removeModel(d, model) {
   for (const name of [`${model.file}.ok`, model.file])
     try {
       await d.removeEntry(name);
+    } catch {}
+}
+
+// Empties the folder: every model, its marker, and what a cut download left.
+async function removeAll(d) {
+  const names = [];
+  for await (const name of d.keys()) names.push(name);
+  for (const name of names)
+    try {
+      await d.removeEntry(name, { recursive: true });
     } catch {}
 }
 
@@ -86,16 +117,17 @@ async function take(reader, model, keep, phase, signal) {
   const d = keep ? await dir() : null;
   let handle = null;
   if (keep) {
-    const st = await status(model);
+    const st = await status();
     if (st.quota !== null && st.usage !== null) {
-      const free = st.quota - st.usage + (st.partial ? st.size : 0);
+      // What the folder holds is given back before the model is written.
+      const free = st.quota - st.usage + st.held;
       if (free < model.bytes + 64 * 1024 * 1024)
         throw fail(
           "storage",
           `ブラウザの保存領域が足りません（空き ${(free / 1e9).toFixed(2)} GB、必要 ${(model.bytes / 1e9).toFixed(2)} GB）。保存せずに手元の GGUF を選ぶこともできます`,
         );
     }
-    await removeModel(d, model);
+    await removeAll(d);
     const fh = await d.getFileHandle(model.file, { create: true });
     try {
       handle = await fh.createSyncAccessHandle();
@@ -157,6 +189,7 @@ async function take(reader, model, keep, phase, signal) {
 }
 
 async function download({ url, model }) {
+  model = modelById(model);
   const controller = new AbortController();
   abort = controller;
   let res;
@@ -175,6 +208,7 @@ async function download({ url, model }) {
 }
 
 async function importFile({ file, model, keep }) {
+  model = modelById(model);
   if (file.size !== model.bytes)
     throw fail(
       "checksum",
@@ -198,11 +232,10 @@ self.onmessage = async ({ data }) => {
   }
   try {
     let value;
-    if (data.type === "status") value = await status(data.model);
+    if (data.type === "status") value = await status();
     else if (data.type === "download") value = await download(data);
     else if (data.type === "import") value = await importFile(data);
-    else if (data.type === "remove")
-      value = await removeModel(await dir(), data.model);
+    else if (data.type === "remove") value = await removeAll(await dir());
     post({ type: "result", id: data.id, value: value ?? null });
   } catch (e) {
     post({

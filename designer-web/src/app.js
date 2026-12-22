@@ -1,6 +1,14 @@
 // The page: prepares the model, makes candidates from the description, tries
 // the chosen one with other lines, and saves it as a .tvoice.
-import { ENGINE, MODEL } from "./model.js";
+import {
+  DECODER_LABELS,
+  DEFAULT_MODEL,
+  ENGINE,
+  MODELS,
+  PRECISION,
+  modelById,
+  modelForSize,
+} from "./model.js";
 import { ModelStore } from "./model-store.js";
 import { Engine, defaultThreads, engineBlockers } from "./engine.js";
 import { pcmToWav } from "./wav.js";
@@ -29,9 +37,13 @@ let busy = false;
 let stopped = false;
 let nextCandidate = 1;
 let voiceNameEdited = false;
-let modelKept = false; // the browser holds the checked model
+let keptId = null; // the id of the checked model the browser holds
+let partialId = null; // the id of a model whose download was cut short
 let storeSupported = true;
 let modelTask = false; // a download or a file check is running
+let loading = false; // the engine is reading a model: its file must stay
+let storeChecked = false; // the browser's storage has been looked at
+let loadedSource = ""; // where the open model came from, for the page
 
 // ---- the form, kept across reloads ----
 
@@ -48,6 +60,8 @@ const fields = {
   trialLine: $("trial-line"),
   trialStyle: $("trial-style"),
   keepFile: $("keep-file"),
+  model: $("model"),
+  decoder: $("decoder"),
 };
 
 function saveForm() {
@@ -73,6 +87,10 @@ function restoreForm() {
     if (el.type === "checkbox") el.checked = data[k] === true;
     else if (typeof data[k] === "string") el.value = data[k];
   }
+  // A choice the page no longer offers falls back to the first.
+  if (!modelById(fields.model.value)) fields.model.value = DEFAULT_MODEL.id;
+  if (!(fields.decoder.value in DECODER_LABELS))
+    fields.decoder.value = "original";
   voiceNameEdited = data.voiceNameEdited === true;
 }
 
@@ -92,6 +110,8 @@ function showFieldErrors(errors, keys) {
 }
 
 // ---- model ----
+
+const selectedModel = () => modelById(fields.model.value) ?? DEFAULT_MODEL;
 
 function setModelStatus(text) {
   $("model-status").textContent = text;
@@ -126,15 +146,73 @@ store.onProgress = (p) =>
 engine.onProgress = (p) =>
   showProgress("モデルを読み込んでいます", p.loaded, p.total, false);
 
+function fillModelOptions() {
+  fields.model.replaceChildren(
+    ...MODELS.map((m, i) => {
+      const o = document.createElement("option");
+      o.value = m.id;
+      o.textContent = `${i + 1}. ${m.label}（${m.steps} ステップ・${GB(m.bytes)} GB）`;
+      return o;
+    }),
+  );
+  fields.model.value = DEFAULT_MODEL.id;
+  fields.decoder.replaceChildren(
+    ...Object.entries(DECODER_LABELS).map(([id, label]) => {
+      const o = document.createElement("option");
+      o.value = id;
+      o.textContent = label;
+      return o;
+    }),
+  );
+  fields.decoder.value = "original";
+}
+
 function setModelButtons() {
-  const on = !modelTask && !blockers.length;
-  // A kept model is replaced only after 保存済みモデルを削除: a download that
-  // fails would take it away.
-  $("download").disabled = !on || modelKept || !storeSupported;
+  const on = !modelTask && !loading && !blockers.length;
+  // The kept model is downloaded again only after 保存済みモデルを削除: a
+  // download that fails would take it away.
+  $("download").disabled =
+    !on || keptId === selectedModel().id || !storeSupported;
   $("model-file").disabled = !on;
   document
     .querySelector('label[for="model-file"]')
     .classList.toggle("disabled", !on);
+  fields.model.disabled = modelTask || loading || busy;
+  $("remove-model").disabled = modelTask || loading || !keptId;
+}
+
+// The model part of the page from what is known: the chosen model, the one
+// the browser keeps, and the one the engine has open. note: added at the end.
+function renderModel(note = "") {
+  const m = selectedModel();
+  const kept = modelById(keptId);
+  const open = engine.model;
+  $("model-note").textContent = m.note;
+  $("download").textContent = `モデルをダウンロード（約 ${GB(m.bytes)} GB）`;
+  fields.decoder.disabled = m.decoders.length < 2;
+  let text;
+  if (open?.id === m.id && engineReady())
+    text = `読み込み済み：${loadedSource}（${m.label}、Q8_0、${engine.threads} スレッド）`;
+  else if (loading) text = "モデルを読み込んでいます…";
+  else if (!storeChecked) text = "モデルの状態を確かめています…";
+  else if (!storeSupported)
+    text =
+      "このブラウザにはモデルを保存できません。手元の GGUF を選んで使ってください。";
+  else if (kept?.id === m.id) text = "ブラウザに保存済みのモデルがあります。";
+  else {
+    text =
+      partialId === m.id
+        ? "前回のダウンロードが途中で終わっています。もう一度ダウンロードしてください。"
+        : `${m.label}（${m.file}、${GB(m.bytes)} GB）はまだありません。ダウンロードするか、手元の GGUF を選んでください。`;
+    if (kept)
+      text += `ブラウザに保存済みの ${kept.label} は、別のモデルを保存すると消えます。`;
+  }
+  if (open && open.id !== m.id && engineOpen())
+    text += `今読み込んでいるのは ${open.label} です。`;
+  setModelStatus(note ? `${text}${note}` : text);
+  setModelButtons();
+  $("about").textContent =
+    `合成：${ENGINE.name}（${ENGINE.commit.slice(0, 7)}、${ENGINE.runtime}）／モデル：${m.repository} の ${m.revision.slice(0, 7)}、${m.file}／ページ：${APP_VERSION}`;
 }
 
 function threadsWanted() {
@@ -142,21 +220,22 @@ function threadsWanted() {
   return Number.isFinite(n) && n >= 1 && n <= 12 ? n : defaultThreads();
 }
 
-async function openModel(file, label) {
+async function openModel(file, model, label) {
   showModelError(null);
   showProgress("モデルを読み込んでいます", 0, 0, false);
+  loading = true;
+  setModelButtons();
   try {
-    await engine.load(file, threadsWanted());
-    setModelStatus(
-      `読み込み済み：${label}（${MODEL.name} Q8_0、${engine.threads} スレッド）`,
-    );
+    await engine.load(file, model, threadsWanted());
+    loadedSource = label;
   } catch (e) {
-    setModelStatus("モデルを読み込めませんでした。");
     showModelError(
-      `${e.message}。もう一度試すか、手元の GGUF を選んでください。メモリが足りないときは、ほかのタブやアプリを閉じてください。`,
+      `${model.label} を読み込めませんでした（${e.message}）。もう一度試すか、手元の GGUF を選んでください。メモリが足りないときは、ほかのタブやアプリを閉じてください。`,
     );
   } finally {
+    loading = false;
     hideProgress();
+    renderModel();
     updateButtons();
   }
 }
@@ -169,30 +248,19 @@ async function refreshStore() {
     st = { supported: false };
   }
   storeSupported = st.supported === true;
-  modelKept = st.kept === true;
-  setModelButtons();
-  if (!st.supported) {
-    setModelStatus(
-      "このブラウザにはモデルを保存できません。手元の GGUF を選んで使ってください。",
-    );
-    return st;
-  }
-  if (st.kept) setModelStatus("ブラウザに保存済みのモデルがあります。");
-  else if (st.partial)
-    setModelStatus(
-      "前回のダウンロードが途中で終わっています。もう一度ダウンロードしてください。",
-    );
-  else
-    setModelStatus(
-      `モデル（${MODEL.file}、${GB(MODEL.bytes)} GB）がまだありません。ダウンロードするか、手元の GGUF を選んでください。`,
-    );
+  storeChecked = true;
+  keptId = st.kept ?? null;
+  partialId = st.partial ?? null;
+  renderModel();
   return st;
 }
 
 async function loadKept() {
+  const model = modelById(keptId);
+  if (!model) return;
   try {
-    const file = await store.keptFile();
-    await openModel(file, "ブラウザに保存したモデル");
+    const file = await store.keptFile(model);
+    await openModel(file, model, "ブラウザに保存したモデル");
   } catch (e) {
     showModelError(`保存したモデルを開けませんでした（${e.message}）`);
   }
@@ -215,36 +283,80 @@ async function withModelTask(task) {
   }
 }
 
-$("download").addEventListener("click", () =>
+// Keeping `model` takes away the one the browser holds: ask first.
+function replaceKept(model, what) {
+  const kept = modelById(keptId);
+  if (!kept || kept.id === model.id) return true;
+  return confirm(
+    `ブラウザに保存できるモデルは 1 つだけです。保存済みの ${kept.label}（約 ${GB(kept.bytes)} GB）を削除して、${what}`,
+  );
+}
+
+fields.model.addEventListener("change", () => {
+  saveForm();
+  showModelError(null);
+  renderModel();
+  updateButtons();
+  const m = selectedModel();
+  if (engine.model?.id !== m.id && keptId === m.id && !blockers.length)
+    loadKept();
+});
+
+$("download").addEventListener("click", () => {
+  const m = selectedModel();
+  if (
+    !replaceKept(
+      m,
+      `${m.label}（約 ${GB(m.bytes)} GB）をダウンロードして保存します。`,
+    )
+  )
+    return;
   withModelTask(async () => {
-    showProgress(PHASES.download, 0, MODEL.bytes, true);
-    await store.download(modelOverride() ?? undefined);
+    showProgress(PHASES.download, 0, m.bytes, true);
+    await store.download(m, modelOverride(m) ?? undefined);
     await refreshStore();
     await loadKept();
-  }),
-);
+  });
+});
 
 $("model-file").addEventListener("change", (e) => {
   const file = e.target.files?.[0];
   e.target.value = "";
   if (!file) return;
-  const keep = fields.keepFile.checked;
+  const m = modelForSize(file.size);
+  if (!m) {
+    showModelError(
+      `このファイルは、選べるモデル（${MODELS.map((x) => x.file).join("、")}）のどれでもありません。`,
+    );
+    return;
+  }
+  if (m.id !== fields.model.value) {
+    fields.model.value = m.id;
+    saveForm();
+    renderModel();
+    updateButtons();
+  }
+  // A model the browser holds already is opened from the file as it is.
+  const keep = fields.keepFile.checked && storeSupported && keptId !== m.id;
+  if (keep && !replaceKept(m, `選んだ ${m.label} を保存します。`)) return;
   withModelTask(async () => {
     showProgress(keep ? PHASES.copy : PHASES.verify, 0, file.size, true);
-    await store.importFile(file, keep);
+    await store.importFile(file, m, keep);
     if (keep) {
       await refreshStore();
       await loadKept();
-    } else await openModel(file, file.name);
+    } else await openModel(file, m, file.name);
   });
 });
 
 $("model-abort").addEventListener("click", () => store.abort());
 
 $("remove-model").addEventListener("click", async () => {
+  const kept = modelById(keptId);
   if (
+    !kept ||
     !confirm(
-      "ブラウザに保存したモデル（約 1.66 GB）を削除します。次に使うときは、もう一度ダウンロードするか、手元の GGUF を選びます。",
+      `ブラウザに保存した ${kept.label}（約 ${GB(kept.bytes)} GB）を削除します。次に使うときは、もう一度ダウンロードするか、手元の GGUF を選びます。`,
     )
   )
     return;
@@ -254,19 +366,19 @@ $("remove-model").addEventListener("click", async () => {
     showModelError(e.message);
   }
   await refreshStore();
-  if (engine.loaded)
-    setModelStatus(
-      "保存したモデルを削除しました。読み込み済みのモデルは、このページを閉じるまで使えます。",
+  if (engine.loaded && engine.model?.id === kept.id)
+    renderModel(
+      "保存したモデルは削除しました。読み込み済みのモデルは、このページを閉じるまで使えます。",
     );
 });
 
-// For trying the download without Hugging Face: ?model=<url>, on this
-// machine only.
-function modelOverride() {
-  const url = new URLSearchParams(location.search).get("model");
-  if (!url) return null;
+// For trying the download without Hugging Face: ?model-base=<folder URL>,
+// on this machine only; the model's file name is added to it.
+function modelOverride(model) {
+  const base = new URLSearchParams(location.search).get("model-base");
+  if (!base) return null;
   return ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
-    ? new URL(url, location.href).href
+    ? new URL(model.file, new URL(base, location.href)).href
     : null;
 }
 
@@ -299,11 +411,14 @@ async function makeOne({ caption, line, sampleStyle, seed }) {
     caption,
     style: sampleStyle,
     seed,
+    decoder: fields.decoder.value,
   });
   const wav = pcmToWav(r.pcm, r.sampleRate);
   const c = {
     id: `c${nextCandidate}`,
     number: nextCandidate++,
+    model: r.model,
+    decoder: r.decoder,
     seed,
     caption,
     line,
@@ -425,7 +540,7 @@ function renderCandidates() {
       title.textContent = `候補 ${c.number}`;
       const meta = document.createElement("span");
       meta.className = "muted";
-      meta.textContent = ` seed ${c.seed}・${c.seconds.toFixed(1)} 秒の音声・作成 ${c.took.toFixed(1)} 秒`;
+      meta.textContent = ` ${modelText(c)}・seed ${c.seed}・${c.seconds.toFixed(1)} 秒の音声・作成 ${c.took.toFixed(1)} 秒`;
       label.append(radio, title, meta);
       const audio = document.createElement("audio");
       audio.controls = true;
@@ -438,6 +553,11 @@ function renderCandidates() {
     }),
   );
 }
+
+// The model a candidate was made with, and its decoder when not the model's
+// own.
+const modelText = (c) =>
+  c.decoder === "original" ? c.model.label : `${c.model.label}（${c.decoder}）`;
 
 // ---- trying the chosen voice ----
 
@@ -454,6 +574,7 @@ $("try").addEventListener("click", () => {
         style: value("trialStyle"),
         seed: sel.seed,
         reference: { key: sel.id, wav: sel.wav },
+        decoder: fields.decoder.value,
       });
       const audio = $("trial-audio");
       if (audio.src) URL.revokeObjectURL(audio.src);
@@ -462,7 +583,7 @@ $("try").addEventListener("click", () => {
       );
       audio.hidden = false;
       $("trial-status").textContent =
-        `候補 ${sel.number} の声（${r.took.toFixed(1)} 秒）`;
+        `候補 ${sel.number} の声・${modelText(r)}（${r.took.toFixed(1)} 秒）`;
     } catch (e) {
       $("trial-status").textContent = e.stopped
         ? ""
@@ -473,8 +594,11 @@ $("try").addEventListener("click", () => {
 
 // ---- export ----
 
+// The generator names the model and decoder the chosen candidate was made
+// with, whichever is open now.
 function exportInput() {
   const sel = selected();
+  const model = sel?.model ?? selectedModel();
   return {
     characterName: value("characterName"),
     voiceName: value("voiceName") || value("characterName"),
@@ -485,14 +609,15 @@ function exportInput() {
       version: APP_VERSION,
       engine: ENGINE,
       model: {
-        name: MODEL.name,
-        repository: MODEL.repository,
-        revision: MODEL.revision,
-        file: MODEL.file,
-        sha256: MODEL.sha256,
+        name: model.name,
+        repository: model.repository,
+        revision: model.revision,
+        file: model.file,
+        sha256: model.sha256,
       },
-      precision: MODEL.precision,
-      steps: MODEL.steps,
+      precision: PRECISION,
+      steps: model.steps,
+      codecDecoder: sel?.decoder ?? "original",
       createdAt: new Date().toISOString(),
     },
   };
@@ -518,6 +643,7 @@ $("review").addEventListener("click", () => {
       "採用した候補",
       `候補 ${input.candidate.number}（seed ${input.candidate.seed}）`,
     ],
+    ["作ったモデル", modelText(input.candidate)],
     ["参照音声の台詞", input.candidate.line],
     ["声の説明", input.candidate.caption],
     ["試聴時の話し方", input.candidate.sampleStyle || "（なし）"],
@@ -574,13 +700,18 @@ function updateButtons() {
   $("try").disabled = busy || !selected() || !ready;
   $("review").disabled = !selected();
   fields.count.disabled = busy;
+  fields.model.disabled = modelTask || loading || busy;
 }
 
-// The engine can make a candidate: it is open, or it was and can be opened
-// again after 止める.
-const engineReady = () => engine.loaded || engine.threads > 0;
+// The engine has a model: it is open, or it was and can be opened again
+// after 止める.
+const engineOpen = () => engine.loaded || engine.threads > 0;
+// ... and it is the model chosen on the page.
+const engineReady = () =>
+  engineOpen() && engine.model?.id === selectedModel().id;
 
 function init() {
+  fillModelOptions();
   restoreForm();
   if (!voiceNameEdited && !fields.voiceName.value)
     fields.voiceName.value = fields.characterName.value;
@@ -612,13 +743,12 @@ function init() {
   if (navigator.deviceMemory && navigator.deviceMemory < 8)
     $("thread-status").textContent +=
       " メモリが少ない PC では動かないことがあります（16 GB 以上を推奨）。";
-  $("about").textContent =
-    `合成：${ENGINE.name}（${ENGINE.commit.slice(0, 7)}、${ENGINE.runtime}）／モデル：${MODEL.repository} の ${MODEL.revision.slice(0, 7)}、${MODEL.file}／ページ：${APP_VERSION}`;
 
   updateButtons();
-  setModelButtons();
+  renderModel();
   refreshStore().then((st) => {
-    if (st.kept && !blockers.length) loadKept();
+    if (st.kept && st.kept === selectedModel().id && !blockers.length)
+      loadKept();
   });
 }
 

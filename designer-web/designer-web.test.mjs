@@ -7,6 +7,14 @@ import { crc32, storeZip } from "./src/zip.js";
 import { pcmToWav, wavSeconds } from "./src/wav.js";
 import { buildTvoice, checkVoiceInput, tvoiceFileName } from "./src/tvoice.js";
 import { planNext } from "./src/candidates.js";
+import {
+  DEFAULT_MODEL,
+  MODELS,
+  decoderFor,
+  modelById,
+  modelForSize,
+} from "./src/model.js";
+import { MINI_MODEL } from "../mini/model.mjs";
 
 const nodeSha = (b) => createHash("sha256").update(b).digest("hex");
 
@@ -202,4 +210,36 @@ test("planNext starts another candidate only while the time allows", () => {
     planNext({ made: [5, 5], wanted: 2, elapsed: 10, budget }),
     false,
   );
+});
+
+test("the models are listed from the most accurate, told apart by their size", () => {
+  assert.deepEqual(
+    MODELS.map((m) => m.id),
+    ["v5-small", "v5-small-pdd4", "v5-small-pdd2"],
+  );
+  assert.equal(DEFAULT_MODEL.id, "v5-small");
+  assert.equal(new Set(MODELS.map((m) => m.bytes)).size, MODELS.length);
+  for (const m of MODELS) {
+    assert.equal(modelForSize(m.bytes), m);
+    assert.equal(modelById(m.id), m);
+    assert.match(m.sha256, /^[0-9a-f]{64}$/);
+    assert.match(m.revision, /^[0-9a-f]{40}$/);
+    assert.equal(m.decoders[0], "original");
+    assert.ok(!m.decoders.includes("w384-48k"));
+    assert.equal(m.pdd, m.steps < 40);
+  }
+  assert.equal(modelForSize(1), null);
+  assert.equal(modelById("v5-small-mf"), null);
+  // v5-Small comes from the repository and revision Mini takes its own from.
+  assert.equal(DEFAULT_MODEL.repository, MINI_MODEL.repository);
+  assert.equal(DEFAULT_MODEL.revision, MINI_MODEL.revision);
+});
+
+test("decoderFor keeps to the decoders the model offers", () => {
+  const [small, pdd4, pdd2] = MODELS;
+  assert.equal(decoderFor(small, "w768-48k"), "original");
+  assert.equal(decoderFor(pdd4, "w768-48k"), "w768-48k");
+  assert.equal(decoderFor(pdd2, "w768-48k"), "w768-48k");
+  assert.equal(decoderFor(pdd4, "w384-48k"), "original");
+  assert.equal(decoderFor(pdd2, "original"), "original");
 });

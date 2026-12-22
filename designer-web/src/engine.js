@@ -1,7 +1,9 @@
 // The speech engine: irodori-wasm's worker (vendor/irodori-wasm), started
 // as irodori-wasm's own page starts it, with one request at a time. Stopping
 // ends the worker, and the model with it; the next request opens it again.
-import { MODEL } from "./model.js";
+// Opening a model starts a new worker, so that one model at a time takes the
+// worker's memory.
+import { PRECISION, decoderFor } from "./model.js";
 
 const VENDOR = new URL("../vendor/irodori-wasm/", import.meta.url).href;
 
@@ -64,7 +66,7 @@ export class Engine {
   #waiters = [];
   #queue = Promise.resolve();
   #reference = null; // the key of the reference the engine holds
-  #opened = null; // { file, threads } of the open model
+  #opened = null; // { file, model, threads } of the open model
   info = null;
   logs = [];
   onProgress = null;
@@ -134,26 +136,34 @@ export class Engine {
     return job;
   }
 
-  load(file, threads) {
+  // model: the entry of src/model.js the file was checked against.
+  load(file, model, threads) {
     return this.#run(async () => {
-      if (!this.#worker) await this.#start();
+      if (this.#worker) this.#lose(new Error("別のモデルを読み込みます"));
+      this.#opened = null;
+      await this.#start();
       const r = await this.#send(
         {
           type: "init",
           sourceMode: "local",
           localModelFile: file,
-          precision: MODEL.precision,
+          precision: PRECISION,
           threads,
           useWebGpu: false,
           codecDecoder: "original",
         },
         ["ready"],
       );
-      if (!r.hasCaption || r.isMeanflow || r.isPdd) {
+      if (
+        !r.hasCaption ||
+        r.isMeanflow ||
+        r.isPdd !== model.pdd ||
+        r.defaultSteps !== model.steps
+      ) {
         this.#lose(new Error("wrong model"));
-        throw new Error("このモデルは v5-Small（RF）ではありません");
+        throw new Error(`このファイルは ${model.label} ではありません`);
       }
-      this.#opened = { file, threads };
+      this.#opened = { file, model, threads };
       this.#reference = null;
       this.info = r;
       return r;
@@ -164,18 +174,34 @@ export class Engine {
   async ensureLoaded() {
     if (this.loaded) return this.info;
     if (!this.#opened) throw new Error("モデルが読み込まれていません");
-    return this.load(this.#opened.file, this.#opened.threads);
+    const { file, model, threads } = this.#opened;
+    return this.load(file, model, threads);
   }
 
   get threads() {
     return this.#opened?.threads ?? 0;
   }
 
+  // The model that is open, or that 止める closed and the next request opens.
+  get model() {
+    return this.#opened?.model ?? null;
+  }
+
   // reference: { key, wav } to speak in a reference's voice, or null to make
-  // the voice from the caption.
-  synthesize({ text, caption = "", style = "", seed, reference = null }) {
+  // the voice from the caption. decoder: the codec decoder asked for; a model
+  // that does not offer it speaks with its own.
+  synthesize({
+    text,
+    caption = "",
+    style = "",
+    seed,
+    reference = null,
+    decoder = "original",
+  }) {
     return this.#run(async () => {
       if (!this.loaded) throw new Error("モデルが読み込まれていません");
+      const model = this.#opened.model;
+      const codecDecoder = decoderFor(model, decoder);
       if (reference && this.#reference !== reference.key) {
         const v = await this.#send(
           {
@@ -206,6 +232,7 @@ export class Engine {
           seed,
           steps: 0,
           threads: this.#opened.threads,
+          codecDecoder,
         },
         ["result"],
       );
@@ -214,6 +241,8 @@ export class Engine {
         sampleRate: r.sampleRate,
         took: (performance.now() - started) / 1000,
         stats: r.stats,
+        model,
+        decoder: r.stats?.codec_decoder ?? codecDecoder,
       };
     });
   }
