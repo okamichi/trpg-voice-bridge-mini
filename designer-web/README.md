@@ -29,6 +29,27 @@ npm run web:build
 - ヘッダーを付けられないホスト（GitHub Pages）では、`coi-sw.js` が付けます。初回だけページが 1 回再読み込みされます
 - このリポジトリの GitHub Pages には、`.github/workflows/pages.yml` が置きます。リリースを公開したときはそのタグの版を、手動で動かしたときは選んだブランチの版を、`<Pages の URL>/designer-web/` に置きます。リポジトリの設定で、Pages の Source を「GitHub Actions」にし、Environments の `github-pages` で `v*` のタグからの配信を許可しておきます
 
+### 自分のサーバーに置く
+
+`dist/designer-web/` の中身を、そのままサーバーに置きます（`designer-web/` の元のフォルダでも動きますが、版の表示が「dev」になり、ビルドやテストのファイルも一緒に置くことになります）。
+
+- HTTPS で配信します（手元の `localhost` を除き、HTTP では動きません）
+- どのフォルダの下に置いても動きます
+- Apache では、同じフォルダに次の `.htaccess` を置くと COOP/COEP を付けられます。ヘッダーを付けられないサーバーでも、`coi-sw.js` が代わりに付けます（初回だけページが 1 回再読み込みされます）
+
+```apache
+# Apache: WebAssembly のマルチスレッドに必要なクロスオリジン分離（COOP/COEP）を付ける
+<IfModule mod_headers.c>
+  Header set Cross-Origin-Opener-Policy "same-origin"
+  Header set Cross-Origin-Embedder-Policy "require-corp"
+  Header set Cross-Origin-Resource-Policy "same-origin"
+</IfModule>
+AddType application/wasm .wasm
+AddType text/javascript .js
+```
+
+- 新しい版に置き換えたあと、ブラウザが古い JavaScript をキャッシュから使い、画面がおかしくなることがあります（モデル欄が空になる、など）。そのときは、ブラウザのキャッシュを空にして読み込み直します
+
 ## モデル
 
 声の説明から声を作れる Irodori-TTS v5 の Q8_0 を、次の 3 つから選びます。画面には精度の高い順に並び、既定は v5-Small です。リビジョン・大きさ・SHA-256 は、irodori-cpu のモデル一覧と同じ値に固定しています（`src/model.js`）。

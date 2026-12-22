@@ -79,7 +79,7 @@ v5 の量子化の違う版（Q8_0 など）や、速く作れる PDD のモデ�
 
 ### ブラウザで作った声（.tvoice）
 
-ブラウザの声づくりのページ（[designer-web/](designer-web/README.md)）は、v5-Small（RF）の Q8_0 をブラウザの中で動かして候補を作り、選んだ候補を `.tvoice` に書き出します。中身は `voice.json` と `reference.wav`（選んだ候補の音声）の ZIP です。
+ブラウザの声づくりのページ（[designer-web/](designer-web/README.md)）は、v5-Small・PDD-4step・PDD-2step（いずれも Q8_0）から選んだモデルをブラウザの中で動かして候補を作り、選んだ候補を `.tvoice` に書き出します。中身は `voice.json` と `reference.wav`（選んだ候補の音声）の ZIP です。
 
 - **登録するもの**：`reference.wav` を参照音声として登録し、声の名前・声の説明・seed・試聴するセリフ・試聴時の話し方・普段の話し方を声に保存します。普段の話し方は、ゲームのセリフを読むときの話し方になります。
 - **登録しないもの**：話す速度・ステップ数・CFG はファイルに入っていません。最初の値と起動オプションで読みます。
