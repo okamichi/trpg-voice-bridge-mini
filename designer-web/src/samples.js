@@ -1,4 +1,4 @@
-// The examples under 作成サンプルを使う（設定例）: what each puts into the form. A sample
+// The examples under サンプルを使う（設定例）: what each puts into the form. A sample
 // without a seed leaves the seed empty, so that every press makes new voices.
 export const SAMPLES = [
   {

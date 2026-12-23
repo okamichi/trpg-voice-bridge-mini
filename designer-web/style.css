@@ -33,6 +33,11 @@
   }
 }
 
+/* Over the display that buttons and rows are given below. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   color: var(--fg);
@@ -124,6 +129,7 @@ select {
 select,
 #threads {
   width: auto;
+  max-width: 100%;
 }
 
 button,
@@ -170,6 +176,10 @@ label.inline {
   margin: 0.25rem 0 0;
 }
 
+#export > .hint {
+  margin-bottom: 0.75rem;
+}
+
 .field-error:empty {
   display: none;
 }
@@ -191,10 +201,6 @@ ul.notice {
   align-items: center;
   gap: 0.5rem;
   margin: 0.5rem 0;
-}
-
-#model-progress[hidden] {
-  display: none;
 }
 
 progress {
@@ -227,14 +233,42 @@ progress {
   cursor: pointer;
 }
 
+.sample-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.sample-head h3 {
+  margin: 0;
+}
+
+#samples > details {
+  margin: 2rem 0 0;
+}
+
+#samples summary {
+  margin: 0 0 0.75rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--line);
+}
+
+#samples h2 {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#sample-list dl {
+  margin: 0.5rem 0 0;
+}
+
 audio {
   display: block;
   width: 100%;
   margin-top: 0.4rem;
-}
-
-audio[hidden] {
-  display: none;
 }
 
 .panel {
@@ -268,6 +302,11 @@ details {
 summary {
   cursor: pointer;
   font-weight: 600;
+}
+
+/* The color of the links, so that it is seen to open. */
+#env summary {
+  color: LinkText;
 }
 
 code {

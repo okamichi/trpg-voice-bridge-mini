@@ -749,7 +749,10 @@ function renderSamples() {
         `${s.characterName}：このサンプルを使う`,
       );
       button.addEventListener("click", () => applySample(s));
-      li.append(h, dl, button);
+      const row = document.createElement("div");
+      row.className = "sample-head";
+      row.append(h, button);
+      li.append(row, dl);
       return li;
     }),
   );
