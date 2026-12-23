@@ -40,6 +40,14 @@ const V128_ZERO = [0xfd, 0x0c, ...new Array(16).fill(0)];
 const SIMD = wasm([0, ...V128_ZERO, 0x0b]);
 const RELAXED = wasm([0, ...V128_ZERO, 0xfd, 0x81, 0x02, 0x0b]);
 
+// Why the page is not cross-origin isolated, by what coi.js says.
+const ISOLATION = {
+  pending: "準備しています…（ページを自動で 1 回再読み込みします）",
+  insecure: "このページは HTTPS で開いてください。HTTP では音声を作れません",
+  failed:
+    "音声を作る準備ができませんでした。ページを再読み込みしてください。直らないときは、ブラウザの設定で、このサイトの Cookie とサイトデータを許可してください",
+};
+
 // What keeps this browser from running the engine, in words for the page;
 // an empty list when nothing does.
 export function engineBlockers() {
@@ -52,9 +60,7 @@ export function engineBlockers() {
     !globalThis.crossOriginIsolated ||
     typeof SharedArrayBuffer !== "function"
   )
-    out.push(
-      "このページはクロスオリジン分離（COOP/COEP）されていないため、マルチスレッドで動けません。ページを再読み込みしても直らないときは、COOP/COEP を付けて配信してください",
-    );
+    out.push(ISOLATION[globalThis.coi] ?? ISOLATION.failed);
   return out;
 }
 

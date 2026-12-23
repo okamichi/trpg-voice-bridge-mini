@@ -782,6 +782,28 @@ const engineOpen = () => engine.loaded || engine.threads > 0;
 const engineReady = () =>
   engineOpen() && engine.model?.id === selectedModel().id;
 
+// What keeps the page from making voices. While coi.js is about to reload the
+// page, that is not an error yet.
+function renderBlockers() {
+  const now = engineBlockers();
+  const waiting = globalThis.coi === "pending";
+  const ul = $("blockers");
+  ul.replaceChildren(
+    ...now.map((t) => {
+      const li = document.createElement("li");
+      li.textContent = t;
+      return li;
+    }),
+  );
+  ul.hidden = !now.length;
+  ul.classList.toggle("error", !(waiting && now.length === 1));
+  $("thread-status").textContent = globalThis.crossOriginIsolated
+    ? `マルチスレッドで動きます（この PC の論理コア ${navigator.hardwareConcurrency || "?"}、使うスレッド ${threadsWanted()}）。`
+    : waiting
+      ? ""
+      : "マルチスレッドで動けません。";
+}
+
 function init() {
   fillModelOptions();
   renderSamples();
@@ -799,20 +821,8 @@ function init() {
     saveForm();
   });
 
-  if (blockers.length) {
-    const ul = $("blockers");
-    ul.replaceChildren(
-      ...blockers.map((t) => {
-        const li = document.createElement("li");
-        li.textContent = t;
-        return li;
-      }),
-    );
-    ul.hidden = false;
-  }
-  $("thread-status").textContent = globalThis.crossOriginIsolated
-    ? `マルチスレッドで動きます（この PC の論理コア ${navigator.hardwareConcurrency || "?"}、使うスレッド ${threadsWanted()}）。`
-    : "マルチスレッドで動けません。";
+  renderBlockers();
+  addEventListener("coi", renderBlockers);
   if (navigator.deviceMemory && navigator.deviceMemory < 8)
     $("thread-status").textContent +=
       " メモリが少ない PC では動かないことがあります（16 GB 以上を推奨）。";
