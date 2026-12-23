@@ -6,7 +6,8 @@ import { Sha256, sha256Hex } from "./src/sha256.js";
 import { crc32, storeZip } from "./src/zip.js";
 import { pcmToWav, wavSeconds } from "./src/wav.js";
 import { buildTvoice, checkVoiceInput, tvoiceFileName } from "./src/tvoice.js";
-import { planNext } from "./src/candidates.js";
+import { parseSeed, planNext } from "./src/candidates.js";
+import { SAMPLES, hasOwnInput, sampleFields } from "./src/samples.js";
 import {
   DEFAULT_MODEL,
   MODELS,
@@ -242,4 +243,26 @@ test("decoderFor keeps to the decoders the model offers", () => {
   assert.equal(decoderFor(pdd2, "w768-48k"), "w768-48k");
   assert.equal(decoderFor(pdd4, "w384-48k"), "original");
   assert.equal(decoderFor(pdd2, "original"), "original");
+});
+
+test("every sample fills the form with what Mini takes", () => {
+  for (const s of SAMPLES) {
+    const { seed, ...input } = sampleFields(s);
+    assert.deepEqual(checkVoiceInput(input), {}, s.characterName);
+    assert.equal(parseSeed(seed), s.seed ?? null);
+  }
+});
+
+test("a sample asks before it replaces what the user wrote", () => {
+  const line = "はじめまして。";
+  const first = sampleFields({ characterName: "", caption: "", line });
+  assert.equal(hasOwnInput(first, line), false);
+  for (const s of SAMPLES)
+    assert.equal(hasOwnInput(sampleFields(s), line), false);
+  for (const k of Object.keys(first))
+    assert.equal(hasOwnInput({ ...first, [k]: "7" }, line), true, k);
+  assert.equal(
+    hasOwnInput({ ...sampleFields(SAMPLES[0]), caption: "別の声" }, line),
+    true,
+  );
 });

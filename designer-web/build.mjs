@@ -21,7 +21,13 @@ const { version } = JSON.parse(
 );
 
 mkdirSync(join(out, "src"), { recursive: true });
-for (const f of ["index.html", "style.css", "coi.js", "coi-sw.js"])
+for (const f of [
+  "index.html",
+  "style.css",
+  "coi.js",
+  "coi-sw.js",
+  "trpgvoicedesigner_ogp.png",
+])
   cpSync(join(here, f), join(out, f));
 for (const f of readdirSync(join(here, "src")))
   if (f.endsWith(".js") && !f.endsWith(".test.js"))

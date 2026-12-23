@@ -8,7 +8,7 @@ import { PRECISION, decoderFor } from "./model.js";
 const VENDOR = new URL("../vendor/irodori-wasm/", import.meta.url).href;
 
 // The smallest WebAssembly modules that use SIMD128 and Relaxed SIMD: the
-// runtime needs both, and Safari has no Relaxed SIMD.
+// runtime needs both, and older browsers may lack Relaxed SIMD.
 const wasm = (body) =>
   new Uint8Array([
     0,
@@ -46,7 +46,7 @@ export function engineBlockers() {
   const out = [];
   if (!WebAssembly?.validate?.(SIMD) || !WebAssembly.validate(RELAXED))
     out.push(
-      "このブラウザは WebAssembly の Relaxed SIMD に対応していません。PC の Chrome・Edge・Firefox の最新版を使ってください（Safari とスマートフォンは対象外です）",
+      "このブラウザは WebAssembly の Relaxed SIMD に対応していません。Chrome・Edge・Firefox・Safari の最新版を使ってください（スマートフォンでは、機種によって動かないことがあります）",
     );
   if (
     !globalThis.crossOriginIsolated ||
