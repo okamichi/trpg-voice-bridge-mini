@@ -1823,7 +1823,7 @@ function post(s, { files = [], mentions = ["123"], ...over } = {}) {
 }
 post.count = 0;
 
-test("a player's post that mentions the bot with a .tvoice waits for the one who ran join to hear and register it", async (t) => {
+test("a player's post that mentions the bot with a .tvoice can be heard and registered by any member in join's channel", async (t) => {
   const s = await importSetup(t);
   const { mini, command, files, pressIn, posts } = s;
   await mini.login("token-1");
@@ -1850,12 +1850,8 @@ test("a player's post that mentions the bot with a .tvoice waits for the one who
     asked.payload.components[0].components.map((c) => c.label),
     ["確認する", "見送る"],
   );
-  // Registering needs the review first, and only the one who ran join can.
-  const stranger = await pressIn(asked.payload, "確認する", "901");
-  assert.match(stranger.replies[0].content, /\/bridge join を実行した人だけ/);
-  assert.equal(stranger.replies[0].flags, 64);
-
-  const reviewed = await pressIn(asked.payload, "確認する");
+  // Registering needs the review first. Any member in join's text channel can open it.
+  const reviewed = await pressIn(asked.payload, "確認する", "901");
   assert.equal(reviewed.deferFlags, 64);
   const review = reviewed.replies.at(-1);
   assert.match(
@@ -1864,7 +1860,7 @@ test("a player's post that mentions the bot with a .tvoice waits for the one who
   );
   assert.equal(review.files[0].name, "reference.wav");
   assert.equal(s.character(IMPORTED), undefined, "nothing changes before 登録");
-  const saved = await pressIn(review, "登録");
+  const saved = await pressIn(review, "登録", "902");
   assert.equal(saved.replies.at(-1).content, "声を登録しました");
   assert.match(s.voiceOf(IMPORTED).voiceId, /^import-/);
   assert.equal(asked.payload.content, "**宿屋の主人** の声を登録しました。");

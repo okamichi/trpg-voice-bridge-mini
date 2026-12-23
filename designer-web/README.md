@@ -85,4 +85,4 @@ ZIP で、`voice.json` と `reference.wav`（選んだ候補の音声。モノ�
 ## Discord での登録
 
 - 音声担当（`/bridge join` をした人）が `/bridge import` を実行し、`file` に `.tvoice` を添付します
-- または、Mini が読み上げているテキストチャンネルで Mini の Bot をメンションし、同じ投稿に `.tvoice` を 1 件添付します。音声担当が確認ボタンを押すと登録されます
+- または、Mini が読み上げているテキストチャンネルで Mini の Bot をメンションし、同じ投稿に `.tvoice` を 1 件添付します。JOINテキストチャンネルのメンバーなら誰でも確認ボタンを押せます

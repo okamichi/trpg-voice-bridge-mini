@@ -778,9 +778,9 @@ export class MiniDiscord {
     this.importSession = null;
     this.importGeneration = Symbol();
   }
-  // Only the one who ran join, in the channel they ran it in, while the bot
-  // is connected, may bring a voice in or confirm one.
-  authorizeImport(i, session) {
+  // Commands are for the one who ran join. A voice posted with a mention can
+  // be confirmed by a member in that joined text channel.
+  authorizeImport(i, session, channelMember = false) {
     check(
       this.imports && this.engine.config.provider.irodoriV5,
       "声の取り込みは Irodori v5 のときだけ使えます",
@@ -788,11 +788,13 @@ export class MiniDiscord {
     check(
       session &&
         session === this.importSession &&
-        session.owner === i.user.id &&
+        (channelMember || session.owner === i.user.id) &&
         session.guild === i.guildId &&
         session.channel === i.channelId &&
         this.bot?.status().state === "connected",
-      "声を登録できるのは、/bridge join を実行した人だけです。読み上げ中に、同じテキストチャンネルで操作してください",
+      channelMember
+        ? "声を確認できるのは、読み上げ中の JOIN テキストチャンネルのメンバーだけです"
+        : "声を登録できるのは、/bridge join を実行した人だけです。読み上げ中に、同じテキストチャンネルで操作してください",
       403,
     );
     this.requireTts();
@@ -887,7 +889,9 @@ export class MiniDiscord {
       "確認の期限が切れたか、もう操作済みです。もう一度取り込んでください",
       410,
     );
-    const authorize = () => this.authorizeImport(i, pending.session);
+    const channelMember = Boolean(pending.message);
+    const authorize = () =>
+      this.authorizeImport(i, pending.session, channelMember);
     authorize();
     if (action === "review") {
       await i.deferReply({ flags: EPHEMERAL });
