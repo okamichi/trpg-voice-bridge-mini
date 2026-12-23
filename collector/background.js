@@ -31,9 +31,7 @@ async function request(path, body) {
 function source() {
   const s = active.settings;
   return {
-    // Bridge 0.8.1 accepts a fixed list. Use its sender/name format
-    // for Kagaribi, with a distinct site digest for room isolation.
-    adapter: s.adapter === "kagaribi" ? "ccfolia" : s.adapter,
+    adapter: s.adapter,
     instanceId: s.instanceId,
     contextId: s.contextId,
   };
