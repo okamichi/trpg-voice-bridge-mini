@@ -53,6 +53,8 @@ export function participantMessageSchema(input, v5 = false) {
   );
   return input;
 }
+// The VTTs a Collector may name as its source.
+const ADAPTERS = ["fvtt", "udonarium", "ccfolia", "kagaribi", "fixture"];
 export function eventSchema(e, v5 = false) {
   check(
     e?.schemaVersion === 1 && id(e.eventId) && id(e.roomId) && id(e.sessionId),
@@ -61,7 +63,7 @@ export function eventSchema(e, v5 = false) {
   const s = e.source,
     p = e.speaker;
   check(
-    ["fvtt", "udonarium", "ccfolia", "fixture"].includes(s?.adapter) &&
+    ADAPTERS.includes(s?.adapter) &&
       id(s.instanceId) &&
       str(s.contextId) &&
       str(s.messageId) &&
@@ -326,7 +328,7 @@ export function configSchema(c) {
     for (const b of ch.bindings) {
       check(
         b &&
-          ["fvtt", "udonarium", "ccfolia", "fixture"].includes(b.adapter) &&
+          ADAPTERS.includes(b.adapter) &&
           id(b.instanceId) &&
           str(b.contextId),
         "bindingの入力元が不正です",
@@ -351,10 +353,7 @@ export function configSchema(c) {
   const sources = new Set();
   for (const s of c.sources) {
     check(
-      s &&
-        ["fvtt", "udonarium", "ccfolia", "fixture"].includes(s.adapter) &&
-        id(s.instanceId) &&
-        str(s.contextId),
+      s && ADAPTERS.includes(s.adapter) && id(s.instanceId) && str(s.contextId),
       "入力元が不正です",
     );
     check(!sources.has(sourceKey(s)), "入力元が重複しています", 409);

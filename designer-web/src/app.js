@@ -21,6 +21,7 @@ import {
   planNext,
   randomSeed,
 } from "./candidates.js";
+import { SAMPLES, hasOwnInput, sampleFields } from "./samples.js";
 import { APP_VERSION } from "./version.js";
 
 const $ = (id) => document.getElementById(id);
@@ -688,6 +689,75 @@ $("save").addEventListener("click", () => {
   }
 });
 
+// ---- samples ----
+
+// Fills the form with a sample. Candidates already made stay in the list but
+// none is chosen, so that the next one made is the one tried and exported.
+function applySample(sample) {
+  const next = sampleFields(sample);
+  const now = Object.fromEntries(
+    Object.keys(next).map((k) => [k, fields[k].value]),
+  );
+  if (
+    hasOwnInput(now, DEFAULT_LINE) &&
+    !confirm(
+      `入力した内容を「${sample.characterName}」のサンプルで上書きします。よろしいですか？`,
+    )
+  )
+    return;
+  for (const [k, v] of Object.entries(next)) fields[k].value = v;
+  voiceNameEdited = false;
+  saveForm();
+  for (const el of document.querySelectorAll(".field-error"))
+    if (el.dataset.for in next) el.textContent = "";
+  selectedId = null;
+  $("confirm").hidden = true;
+  $("saved").hidden = true;
+  renderCandidates();
+  updateButtons();
+  $("voice").scrollIntoView();
+  fields.characterName.focus({ preventScroll: true });
+}
+
+function renderSamples() {
+  $("sample-list").replaceChildren(
+    ...SAMPLES.map((s) => {
+      const li = document.createElement("li");
+      const h = document.createElement("h3");
+      h.textContent = s.characterName;
+      const dl = document.createElement("dl");
+      for (const [k, v] of [
+        ["声の説明", s.caption],
+        ["試聴する台詞", s.line],
+        ["試聴時の話し方", s.sampleStyle],
+        ["普段の話し方", s.style],
+        ["seed", s.seed],
+      ]) {
+        if (!v) continue;
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        dd.textContent = v;
+        dl.append(dt, dd);
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.textContent = "このサンプルを使う";
+      button.setAttribute(
+        "aria-label",
+        `${s.characterName}：このサンプルを使う`,
+      );
+      button.addEventListener("click", () => applySample(s));
+      const row = document.createElement("div");
+      row.className = "sample-head";
+      row.append(h, button);
+      li.append(row, dl);
+      return li;
+    }),
+  );
+}
+
 // ---- the whole page ----
 
 function updateButtons() {
@@ -700,6 +770,8 @@ function updateButtons() {
   $("try").disabled = busy || !selected() || !ready;
   $("review").disabled = !selected();
   fields.count.disabled = busy;
+  for (const b of $("sample-list").querySelectorAll("button"))
+    b.disabled = busy;
   fields.model.disabled = modelTask || loading || busy;
 }
 
@@ -710,8 +782,31 @@ const engineOpen = () => engine.loaded || engine.threads > 0;
 const engineReady = () =>
   engineOpen() && engine.model?.id === selectedModel().id;
 
+// What keeps the page from making voices. While coi.js is about to reload the
+// page, that is not an error yet.
+function renderBlockers() {
+  const now = engineBlockers();
+  const waiting = globalThis.coi === "pending";
+  const ul = $("blockers");
+  ul.replaceChildren(
+    ...now.map((t) => {
+      const li = document.createElement("li");
+      li.textContent = t;
+      return li;
+    }),
+  );
+  ul.hidden = !now.length;
+  ul.classList.toggle("error", !(waiting && now.length === 1));
+  $("thread-status").textContent = globalThis.crossOriginIsolated
+    ? `マルチスレッドで動きます（この PC の論理コア ${navigator.hardwareConcurrency || "?"}、使うスレッド ${threadsWanted()}）。`
+    : waiting
+      ? ""
+      : "マルチスレッドで動けません。";
+}
+
 function init() {
   fillModelOptions();
+  renderSamples();
   restoreForm();
   if (!voiceNameEdited && !fields.voiceName.value)
     fields.voiceName.value = fields.characterName.value;
@@ -726,20 +821,8 @@ function init() {
     saveForm();
   });
 
-  if (blockers.length) {
-    const ul = $("blockers");
-    ul.replaceChildren(
-      ...blockers.map((t) => {
-        const li = document.createElement("li");
-        li.textContent = t;
-        return li;
-      }),
-    );
-    ul.hidden = false;
-  }
-  $("thread-status").textContent = globalThis.crossOriginIsolated
-    ? `マルチスレッドで動きます（この PC の論理コア ${navigator.hardwareConcurrency || "?"}、使うスレッド ${threadsWanted()}）。`
-    : "マルチスレッドで動けません。";
+  renderBlockers();
+  addEventListener("coi", renderBlockers);
   if (navigator.deviceMemory && navigator.deviceMemory < 8)
     $("thread-status").textContent +=
       " メモリが少ない PC では動かないことがあります（16 GB 以上を推奨）。";

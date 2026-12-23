@@ -164,3 +164,17 @@ test("bindings stay within the limit over many rooms", (t) => {
   assert.equal(bindings.length, 100);
   assert.equal(bindings.at(-1).contextId, "r104");
 });
+
+test("a line from Kagaribi is taken and bound to the character of that name", (t) => {
+  const { store, say } = setup(t);
+  const { character } = ensureCharacter(store, NAME);
+  // No voice yet: the line is taken, but not read.
+  const result = say("abcd2345", { id: "sender", name: NAME }, "kagaribi");
+  assert.equal(result.http, 200);
+  const same = store.config.characters.filter((c) => c.displayName === NAME);
+  assert.deepEqual(
+    same.map((c) => [c.id, c.bindings.map((b) => b.adapter)]),
+    [[character.id, ["kagaribi"]]],
+  );
+  assert.equal(store.config.sources[0].adapter, "kagaribi");
+});

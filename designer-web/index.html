@@ -4,6 +4,33 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>声づくり — TRPG Voice Bridge Mini</title>
+    <meta
+      name="description"
+      content="言葉で声のイメージを指定して、オンライン TRPG のキャラの声をブラウザで作り、その場で試聴できます。作った声は TRPG Voice Bridge Mini に登録して使えます。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="TRPG Voice Bridge Mini" />
+    <meta property="og:locale" content="ja_JP" />
+    <meta
+      property="og:title"
+      content="Web Voice Designer — TRPG Voice Bridge Mini"
+    />
+    <meta
+      property="og:description"
+      content="言葉で声のイメージを指定して、オンライン TRPG のキャラの声をブラウザで作り、その場で試聴できます。作った声は TRPG Voice Bridge Mini に登録して使えます。"
+    />
+    <meta
+      property="og:image"
+      content="https://okamichi.github.io/trpg-voice-bridge-mini/designer-web/trpgvoicedesigner_ogp.png"
+    />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="628" />
+    <meta
+      property="og:image:alt"
+      content="TRPG Voice Bridge Mini Web Voice Designer。ブラウザで、あなたのキャラクターの声をデザインしよう！"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="style.css" />
     <script src="coi.js"></script>
@@ -201,6 +228,9 @@
 
       <section id="export" aria-labelledby="export-title">
         <h2 id="export-title">5. 書き出す</h2>
+        <p class="hint">
+          Discord へインポートするためのファイルを書き出します。
+        </p>
         <button type="button" id="review" disabled>.tvoice を書き出す</button>
         <div id="confirm" class="panel" hidden>
           <h3>この内容で書き出します</h3>
@@ -225,10 +255,23 @@
               Mini が読み上げているテキストチャンネルで、メンバー候補から
               <strong>@Mini の Bot</strong>
               を選んでメンションし、同じ投稿にこのファイルを 1
-              件添付して送ります。音声担当が確認ボタンを押すと登録されます。
+              件添付して送ります。そのチャンネルのメンバーなら誰でも、確認ボタンを押して登録できます。
             </li>
           </ol>
         </div>
+      </section>
+
+      <section id="samples" aria-labelledby="samples-title">
+        <details>
+          <summary>
+            <h2 id="samples-title">サンプルを使う（設定例）</h2>
+          </summary>
+          <p class="hint">
+            「このサンプルを使う」を押すと、2
+            の欄にサンプルの設定が入ります。そのまま、または書き変えてから「候補を作る」を押してください。
+          </p>
+          <ul id="sample-list" class="candidates"></ul>
+        </details>
       </section>
     </main>
 

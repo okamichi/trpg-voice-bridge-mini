@@ -1,12 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { crc32 as zlibCrc32, inflateRawSync } from "node:zlib";
 import { Sha256, sha256Hex } from "./src/sha256.js";
 import { crc32, storeZip } from "./src/zip.js";
 import { pcmToWav, wavSeconds } from "./src/wav.js";
 import { buildTvoice, checkVoiceInput, tvoiceFileName } from "./src/tvoice.js";
-import { planNext } from "./src/candidates.js";
+import { parseSeed, planNext } from "./src/candidates.js";
+import { SAMPLES, hasOwnInput, sampleFields } from "./src/samples.js";
 import {
   DEFAULT_MODEL,
   MODELS,
@@ -242,4 +245,92 @@ test("decoderFor keeps to the decoders the model offers", () => {
   assert.equal(decoderFor(pdd2, "w768-48k"), "w768-48k");
   assert.equal(decoderFor(pdd4, "w384-48k"), "original");
   assert.equal(decoderFor(pdd2, "original"), "original");
+});
+
+test("every sample fills the form with what Mini takes", () => {
+  for (const s of SAMPLES) {
+    const { seed, ...input } = sampleFields(s);
+    assert.deepEqual(checkVoiceInput(input), {}, s.characterName);
+    assert.equal(parseSeed(seed), s.seed ?? null);
+  }
+});
+
+test("a sample asks before it replaces what the user wrote", () => {
+  const line = "はじめまして。";
+  const first = sampleFields({ characterName: "", caption: "", line });
+  assert.equal(hasOwnInput(first, line), false);
+  for (const s of SAMPLES)
+    assert.equal(hasOwnInput(sampleFields(s), line), false);
+  for (const k of Object.keys(first))
+    assert.equal(hasOwnInput({ ...first, [k]: "7" }, line), true, k);
+  assert.equal(
+    hasOwnInput({ ...sampleFields(SAMPLES[0]), caption: "別の声" }, line),
+    true,
+  );
+});
+
+// Loads coi.js as a page would, in a tab whose sessionStorage is `tab`; `after`
+// is how many ms after now the load begins.
+async function loadCoi(
+  tab,
+  { register = async () => {}, after = 0, ...page } = {},
+) {
+  let reloads = 0;
+  const self = {
+    crossOriginIsolated: false,
+    isSecureContext: true,
+    dispatchEvent() {},
+    ...page,
+  };
+  runInNewContext(readFileSync(new URL("./coi.js", import.meta.url), "utf8"), {
+    self,
+    Event,
+    URL,
+    performance: { timeOrigin: Date.now() + after },
+    setTimeout: () => 0,
+    clearTimeout() {},
+    document: { baseURI: "https://example.com/x/" },
+    location: { reload: () => reloads++ },
+    navigator: { serviceWorker: { register, ready: Promise.resolve() } },
+    sessionStorage: {
+      getItem: (k) => tab.get(k) ?? null,
+      setItem: (k, v) => tab.set(k, v),
+      removeItem: (k) => tab.delete(k),
+    },
+  });
+  await new Promise(setImmediate);
+  return { state: self.coi, reloads };
+}
+
+test("coi.js reloads once for each load by the user, and never in a loop", async () => {
+  const tab = new Map();
+  assert.deepEqual(await loadCoi(tab), { state: "pending", reloads: 1 });
+  const left = new Map(tab);
+  // the reload did not help: it stops there, and the next load tries again
+  assert.deepEqual(await loadCoi(tab), { state: "failed", reloads: 0 });
+  assert.deepEqual(await loadCoi(tab), { state: "pending", reloads: 1 });
+  assert.deepEqual(await loadCoi(tab, { crossOriginIsolated: true }), {
+    state: "isolated",
+    reloads: 0,
+  });
+  assert.equal(tab.size, 0);
+  // a mark that came back later does not keep the page from reloading
+  assert.deepEqual(await loadCoi(left, { after: 5000 }), {
+    state: "pending",
+    reloads: 1,
+  });
+});
+
+test("coi.js does not reload where the service worker cannot help", async () => {
+  const register = async () => {
+    throw new Error("blocked");
+  };
+  assert.deepEqual(await loadCoi(new Map(), { register }), {
+    state: "failed",
+    reloads: 0,
+  });
+  assert.deepEqual(await loadCoi(new Map(), { isSecureContext: false }), {
+    state: "insecure",
+    reloads: 0,
+  });
 });
