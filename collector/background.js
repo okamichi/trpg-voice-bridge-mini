@@ -31,7 +31,9 @@ async function request(path, body) {
 function source() {
   const s = active.settings;
   return {
-    adapter: s.adapter,
+    // Bridge 0.8.1 accepts a fixed list. Use its sender/name format
+    // for Kagaribi, with a distinct site digest for room isolation.
+    adapter: s.adapter === "kagaribi" ? "ccfolia" : s.adapter,
     instanceId: s.instanceId,
     contextId: s.contextId,
   };
@@ -136,7 +138,7 @@ async function connect(settings, tabId) {
   });
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ["ccfolia.js"],
+    files: ["ccfolia.js", "kagaribi.js"],
     world: "MAIN",
   });
   await chrome.scripting.executeScript({
@@ -191,9 +193,15 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       if (sender.url !== chrome.runtime.getURL("popup.html"))
         throw new Error("ポップアップから操作してください");
       if (
-        !["auto", "fvtt", "udonarium", "fly", "axe", "ccfolia"].includes(
-          m.mode ?? "auto",
-        )
+        ![
+          "auto",
+          "fvtt",
+          "udonarium",
+          "fly",
+          "axe",
+          "ccfolia",
+          "kagaribi",
+        ].includes(m.mode ?? "auto")
       )
         throw new Error("取得方式が不正です");
       await chrome.scripting.executeScript({
@@ -203,7 +211,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       });
       await chrome.scripting.executeScript({
         target: { tabId: m.tabId },
-        files: ["ccfolia.js"],
+        files: ["ccfolia.js", "kagaribi.js"],
         world: "MAIN",
       });
       const [result] = await chrome.scripting.executeScript({
@@ -211,6 +219,26 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
         world: "MAIN",
         args: [m.mode ?? "auto"],
         func: async (mode) => {
+          if (
+            mode === "kagaribi" ||
+            (mode === "auto" && location.hostname === "kagaribi.pages.dev")
+          ) {
+            try {
+              const { contextId } = globalThis.__trpgKagaribi.inspect();
+              return {
+                adapter: "kagaribi",
+                contextId,
+                channel: "main",
+                channels: [
+                  { id: "main", name: "メイン" },
+                  { id: "talk", name: "雑談" },
+                ],
+                site: location.origin + "/rooms/" + contextId,
+              };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }
           if (
             mode === "ccfolia" ||
             (mode === "auto" && location.hostname === "ccfolia.com")

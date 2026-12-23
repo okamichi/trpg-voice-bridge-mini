@@ -412,6 +412,48 @@
       clearInterval(timer);
     };
     ready("ユドナリウム / 全員公開タブの新規キャラ発言のみ");
+  } else if (settings.adapter === "kagaribi") {
+    try {
+      const bridge = globalThis.__trpgKagaribi;
+      const { chat, contextId, api } = bridge.inspect();
+      const target = settings.channel;
+      if (
+        contextId !== settings.contextId ||
+        !["main", "talk"].includes(target)
+      )
+        throw new Error("篝火の部屋と公開タブを確認してください");
+      // Observe insertions only. Delayed sync can include old messages.
+      const observe = (event) => {
+        try {
+          const current = bridge.inspect();
+          if (current.chat !== chat || current.contextId !== contextId)
+            return fail("篝火の部屋が変わりました。再接続してください");
+          for (const { insert } of event.changes.delta) {
+            if (!Array.isArray(insert)) continue;
+            for (const m of insert) {
+              if (stopped) return;
+              if (m?.tab !== target) continue;
+              const data = bridge.dialogue(
+                m,
+                connectedAt,
+                settings.irodoriV5,
+                api,
+              );
+              if (data) send({ ...data, contextId });
+            }
+          }
+        } catch (e) {
+          fail(e.message);
+        }
+      };
+      chat.observe(observe);
+      cleanup = () => chat.unobserve(observe);
+      ready(
+        `篝火 / ${target === "main" ? "メイン" : "雑談"} / 新規公開発言のみ`,
+      );
+    } catch (e) {
+      fail(e.message);
+    }
   } else if (settings.adapter === "ccfolia") {
     try {
       const api = globalThis.__trpgCcfolia;

@@ -152,3 +152,78 @@ test("AXE captures the public tab and forwards only new public character lines",
     context.__trpgCollectorStop();
   }
 });
+
+test("Kagaribi forwards only new public lines of the chosen tab", async () => {
+  const posted = [];
+  let observer;
+  const chat = {
+    observe: (f) => (observer = f),
+    unobserve: (f) => {
+      if (observer === f) observer = null;
+    },
+  };
+  const api = {
+    R: { room: "abcd2345" },
+    doc: { share: new Map([["chat", chat]]) },
+    maskNames: () => (text) => text.replaceAll("伏兵", "？？？"),
+  };
+  const context = vm.createContext({
+    Intl,
+    location: { origin: "https://kagaribi.pages.dev" },
+    window: { postMessage: (message) => posted.push(message) },
+    __kgr: api,
+    __trpgCollectorSettings: {
+      adapter: "kagaribi",
+      contextId: "abcd2345",
+      channel: "main",
+    },
+  });
+  for (const name of ["kagaribi", "page"])
+    vm.runInContext(
+      readFileSync(new URL(`../collector/${name}.js`, import.meta.url), "utf8"),
+      context,
+    );
+  assert.equal((await context.__trpgCollectorReady).ok, true);
+  const line = (n, changes = {}) => ({
+    id: `message${String(n).padStart(3, "a")}`,
+    t: Date.now() + 1000,
+    cid: "abcdefgh2345",
+    role: "pl",
+    user: "プレイヤー",
+    name: "メリッサ",
+    tab: "main",
+    kind: "text",
+    text: "こんばんは。",
+    secret: false,
+    ...changes,
+  });
+  const deliver = (...insert) =>
+    observer({ changes: { delta: [{ retain: 3 }, { insert }] } });
+  deliver(
+    line(1, { t: Date.now() - 60000 }),
+    line(2, { secret: true }),
+    line(3, { secret: undefined }),
+    line(4, { tab: "talk" }),
+    line(5, { tab: "spec", role: "spec" }),
+    line(6, { kind: "roll" }),
+    line(7, { kind: "sys" }),
+    line(8),
+  );
+  deliver(line(8), line(9, { name: "伏兵", text: "伏兵だ！" }));
+  observer({ changes: { delta: [{ delete: 2 }] } });
+  const events = posted.filter((m) => m.type === "event").map((m) => m.payload);
+  assert.deepEqual(
+    events.map((e) => [e.messageId, e.speaker.name, e.text]),
+    [
+      ["messageaa8", "メリッサ", "こんばんは。"],
+      ["messageaa9", "？？？", "？？？だ！"],
+    ],
+  );
+  assert.equal(events[0].contextId, "abcd2345");
+  assert.equal(events[0].channel, "main");
+  api.R = { room: "other234" };
+  deliver(line(10));
+  assert.equal(posted.filter((m) => m.type === "event").length, 2);
+  assert.match(posted.at(-1).payload, /部屋が変わりました/);
+  assert.equal(observer, null);
+});
