@@ -142,6 +142,7 @@ async function connect(settings, tabId) {
       "onsenroom.js",
       "roll20.js",
       "tekey.js",
+      "dodontof2.js",
     ],
     world: "MAIN",
   });
@@ -209,6 +210,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
           "onsenroom",
           "roll20",
           "tekey",
+          "dodontof2",
         ].includes(m.mode ?? "auto")
       )
         throw new Error("取得方式が不正です");
@@ -225,6 +227,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
           "onsenroom.js",
           "roll20.js",
           "tekey.js",
+          "dodontof2.js",
         ],
         world: "MAIN",
       });
@@ -300,6 +303,26 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
                 channel,
                 channels,
                 site: location.origin + "/game/" + contextId,
+              };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }
+          if (
+            mode === "dodontof2" ||
+            (mode === "auto" &&
+              /^\/DodontoF2(?:\/|$)/.test(location.pathname) &&
+              document.getElementById("windows"))
+          ) {
+            try {
+              const { contextId, channel, channels } =
+                globalThis.__trpgDodontof2.inspect();
+              return {
+                adapter: "dodontof2",
+                contextId,
+                channel,
+                channels,
+                site: location.origin + "/DodontoF2/room/" + contextId,
               };
             } catch (e) {
               return { error: e.message };

@@ -699,5 +699,56 @@
     } catch (e) {
       fail(e.message);
     }
+  } else if (settings.adapter === "dodontof2") {
+    try {
+      const api = globalThis.__trpgDodontof2;
+      const { root, contextId, channels } = api.inspect();
+      const target = settings.channel;
+      if (
+        contextId !== settings.contextId ||
+        !channels.some((c) => c.id === target)
+      )
+        throw new Error("どどんとふ２の部屋とチャットタブを確認してください");
+      // Numbers only go up, so older lines read in later stay below this.
+      const last = Math.max(0, ...[...root.children].map(api.numberOf));
+      const scan = () => {
+        if (stopped) return;
+        try {
+          const current = api.inspect();
+          if (current.root !== root || current.contextId !== contextId)
+            throw new Error(
+              "どどんとふ２のチャットウィンドウが変わりました。再接続してください",
+            );
+          if (!current.channels.some((c) => c.id === target))
+            throw new Error(
+              "どどんとふ２の対象タブがなくなりました。再接続してください",
+            );
+          for (const line of root.children) {
+            const number = api.numberOf(line);
+            if (number === null || number <= last) continue;
+            const messageId = String(number);
+            if (seen.has(messageId)) continue;
+            const data = api.dialogue(line, target, settings.irodoriV5);
+            if (data) send({ ...data, messageId, contextId });
+            else seen.add(messageId);
+            if (stopped) return;
+          }
+        } catch (e) {
+          fail(e.message);
+        }
+      };
+      const observer = new MutationObserver(scan);
+      observer.observe(root, { childList: true });
+      const timer = setInterval(scan, 1000);
+      cleanup = () => {
+        observer.disconnect();
+        clearInterval(timer);
+      };
+      ready(
+        `どどんとふ２ / ${target} / 新規公開発言のみ / ダイス結果は読みません`,
+      );
+    } catch (e) {
+      fail(e.message);
+    }
   } else fail("未対応のツールです");
 })();

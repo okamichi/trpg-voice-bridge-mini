@@ -486,6 +486,9 @@ const element = (tagName, classes, children = [], changes = {}) => {
       typeof c === "string" ? { nodeType: 3, nodeValue: c, textContent: c } : c,
     ),
     getAttribute: (name) => changes[name] ?? null,
+    get children() {
+      return this.childNodes.filter((c) => c.nodeType === 1);
+    },
     dataset: {},
     ...changes,
   };
@@ -552,6 +555,103 @@ test("Roll20 forwards plain public lines, naming those said in a row", async () 
     ["メリッサ", "続きの発言"],
     ["ゴブリン", "ぎゃあ"],
   ]);
+});
+
+test("DodontoF2 forwards plain public lines of the chosen tab", async () => {
+  const posted = [];
+  const lines = [];
+  let scan;
+  let open = true;
+  const root = {
+    get children() {
+      return lines;
+    },
+  };
+  let tabs = ["メイン/0", "雑談/12"];
+  const context = vm.createContext({
+    ...base(posted, {
+      adapter: "dodontof2",
+      contextId: "158",
+      channel: "メイン",
+    }),
+    MutationObserver: class {
+      constructor(f) {
+        scan = f;
+      }
+      observe() {}
+      disconnect() {}
+    },
+    location: { pathname: "/DodontoF2/room/158" },
+    document: {
+      querySelector: () => (open ? root : null),
+      querySelectorAll: () =>
+        tabs.map((t, i) => element("BUTTON", i ? "tab active" : "tab", [t])),
+    },
+  });
+  const clock = (ms = 0) => {
+    const d = new Date(Date.now() - ms);
+    return [d.getHours(), d.getMinutes()]
+      .map((v) => String(v).padStart(2, "0"))
+      .join(":");
+  };
+  const span = (name, text) => element("SPAN", name, [text]);
+  let seq = 10;
+  const line = (text, { cls = "", more = [], at, tab = "メイン", n } = {}) => {
+    lines.push(
+      element(
+        "DIV",
+        `line ${cls}`,
+        [
+          span("time", `${at ?? clock()} `),
+          span("tabmark", `[${tab}]`),
+          span("name", "戦士："),
+          ...(text === null ? [] : [span("text", text)]),
+          ...more,
+        ],
+        { dataset: { tab, seq: String(n ?? ++seq) } },
+      ),
+    );
+    scan?.();
+  };
+  line("履歴");
+  run(context, "dodontof2");
+  const found = context.__trpgDodontof2.inspect();
+  assert.equal(found.channel, "雑談");
+  assert.deepEqual(
+    [...found.channels].map((c) => c.id),
+    ["メイン", "雑談"],
+  );
+  run(context, "page");
+  assert.equal((await context.__trpgCollectorReady).ok, true);
+  line("こんばんは！");
+  line("2d6", { more: [span("dice success", "(2D6) ＞ 11")] });
+  line("S3d6", {
+    more: [span("dice", "(3D6) ＞ 11"), span("secret", "（シークレット）")],
+  });
+  line(null, { more: [span("secret", "シークレットダイス")] });
+  line("秘話テスト", { cls: "whisper" });
+  line("カードを引いた", { cls: "cardlog" });
+  line("知らない部品", { more: [element("BUTTON", "newkind", ["押す"])] });
+  line("点呼開始！");
+  line("[アラーム発生：全員]:");
+  line("雑談です", { tab: "雑談" });
+  line("さかのぼった履歴", { n: 3 });
+  line("ロードした記録", { n: "undefined" });
+  line("切断中の発言", { at: clock(30 * 60000) });
+  line("<罠>だ");
+  // The log is drawn again whole, and a line said before is edited.
+  lines.splice(0, lines.length, ...lines);
+  line("書き直し", { n: 12, more: [span("edited", "（編集済み）")] });
+  line("行くぞ");
+  assert.deepEqual(spoken(posted), [
+    ["戦士", "こんばんは！"],
+    ["戦士", "行くぞ"],
+  ]);
+  tabs = ["雑談/0"];
+  scan();
+  assert.match(posted.at(-1).payload, /対象タブがなくなりました/);
+  open = false;
+  assert.throws(() => context.__trpgDodontof2.inspect(), /チャットウィンドウ/);
 });
 
 test("Roll20 message IDs give the time they were made", () => {

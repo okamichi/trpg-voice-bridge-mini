@@ -7,6 +7,7 @@ const NAMES = {
   onsenroom: "オンセンルーム",
   roll20: "Roll20",
   tekey: "Tekey",
+  dodontof2: "どどんとふ２",
   udonarium: "ユドナリウム",
   fly: "ユドナリウム with Fly",
   axe: "ユドナリウム AXE",
@@ -81,9 +82,12 @@ async function detect() {
     for (const c of detected.channels ?? []) {
       const option = document.createElement("option");
       option.value = c.id;
-      option.textContent = ["ccfolia", "onsenroom", "tekey"].includes(
-        detected.adapter,
-      )
+      option.textContent = [
+        "ccfolia",
+        "onsenroom",
+        "tekey",
+        "dodontof2",
+      ].includes(detected.adapter)
         ? c.name || "無名のタブ"
         : `${c.name || "無名のタブ"} (${c.id})`;
       choices.append(option);

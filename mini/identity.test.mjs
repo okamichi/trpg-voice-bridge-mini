@@ -165,7 +165,7 @@ test("bindings stay within the limit over many rooms", (t) => {
   assert.equal(bindings.at(-1).contextId, "r104");
 });
 
-for (const adapter of ["kagaribi", "onsenroom", "roll20", "tekey"])
+for (const adapter of ["kagaribi", "onsenroom", "roll20", "tekey", "dodontof2"])
   test(`a line from ${adapter} is taken and bound to the character of that name`, (t) => {
     const { store, say } = setup(t);
     const { character } = ensureCharacter(store, NAME);
