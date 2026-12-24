@@ -227,3 +227,342 @@ test("Kagaribi forwards only new public lines of the chosen tab", async () => {
   assert.match(posted.at(-1).payload, /部屋が変わりました/);
   assert.equal(observer, null);
 });
+
+const run = (context, ...names) => {
+  for (const name of names)
+    vm.runInContext(
+      readFileSync(new URL(`../collector/${name}.js`, import.meta.url), "utf8"),
+      context,
+    );
+};
+const spoken = (posted) =>
+  posted
+    .filter((m) => m.type === "event")
+    .map((m) => [m.payload.speaker.name, m.payload.text]);
+const base = (posted, settings) => ({
+  Intl,
+  setTimeout,
+  clearTimeout,
+  setInterval: () => 0,
+  clearInterval() {},
+  window: { postMessage: (message) => posted.push(message) },
+  __trpgCollectorSettings: settings,
+});
+
+test("Lily forwards public character lines, not votes, records or commands", async () => {
+  const posted = [];
+  const context = vm.createContext({
+    ...base(posted, {
+      adapter: "udonarium",
+      variant: "lily",
+      contextId: "lily-test",
+      channel: "sub",
+    }),
+    MouseEvent: class {},
+    location: { origin: "https://lily.example" },
+  });
+  // The tab on screen is not the one chosen; Lily's tabs say nothing of who
+  // may see them.
+  const deliver = vm.runInContext(
+    `(() => {
+      const tab = (identifier) => ({
+        aliasName: "chat-tab", identifier, name: identifier,
+        chatMessages: [], onChildAdded() {},
+      });
+      const main = tab("main"), sub = tab("sub");
+      const list = {
+        aliasName: "chat-tab-list", identifier: "ChatTabList", chatTabs: [main, sub],
+      };
+      const registry = new Map([
+        main, sub, list,
+        { aliasName: "character", identifier: "c1" },
+        { aliasName: "PeerCursor", identifier: "p1" },
+      ].map((o) => [o.identifier, o]));
+      globalThis.document = {
+        querySelectorAll: () => [],
+        querySelector: () => ({ dispatchEvent: () => registry.get("main") }),
+      };
+      let n = 0;
+      return (text, changes = {}) => sub.onChildAdded({
+        aliasName: "chat", identifier: "m" + ++n, timestamp: Date.now(),
+        tabIdentifier: "sub", sendFrom: "c1", name: "キャラ", sendTo: [], text,
+        tags: ["DiceBot"], isDirect: false, isSecret: false, isSystem: false,
+        isDicebot: false, isSystemToPL: false, ...changes,
+      });
+    })()`,
+    context,
+  );
+  run(context, "fly", "page");
+  assert.equal((await context.__trpgCollectorReady).ok, true);
+  deliver("投票を開始します", { tags: [] });
+  deliver("バフを付与 毒/3R > [ゴブリン]");
+  deliver("バフのRを減少 [ゴブリン]");
+  deliver("0R以下のバフを消去 [ゴブリン]");
+  deliver("[HP]変更[-5]＞[ゴブリン 10>5]");
+  deliver(":HP-5");
+  deliver("ｔ＆毒");
+  deliver("秘話", { isDirect: true, sendTo: ["p2"] });
+  deliver("S2d6", { isSecret: true });
+  deliver("プレイヤー", { sendFrom: "p1" });
+  deliver("|漆黒《しっこく》の剣だ");
+  assert.deepEqual(spoken(posted), [["キャラ", "しっこくの剣だ"]]);
+  deliver("形が違う", { tags: undefined });
+  assert.match(posted.at(-1).payload, /公開範囲を確認できません/);
+});
+
+test("OnsenRoom forwards public lines, telling apart two that share an ID", async () => {
+  const posted = [];
+  let scan;
+  const now = Math.floor(Date.now() / 1000);
+  const row = (id, text, changes = {}) => {
+    const r = { date: now, author: "メリッサ", flag: 0, type: "1", ...changes };
+    return [r.date, "#000000", r.author, text, id, r.flag, r.type];
+  };
+  const room = { value: "room1" };
+  const context = vm.createContext({
+    ...base(posted, {
+      adapter: "onsenroom",
+      contextId: "room1",
+      channel: "1",
+      irodoriV5: true,
+    }),
+    setInterval: (f) => ((scan = f), 1),
+    location: { origin: "https://onsen.example" },
+    document: { getElementById: (id) => (id === "id_room_id" ? room : {}) },
+    text_chat_array: [row("aaaaa", "履歴")],
+  });
+  run(context, "onsenroom", "page");
+  assert.equal((await context.__trpgCollectorReady).ok, true);
+  // The page puts the newest first.
+  context.text_chat_array = [
+    row("aaaaa", "同じID", { date: now + 1 }),
+    row("bbbb1", "さんのロール(2d6)", { author: "システム" }),
+    row("bbbb2", "(秘) 罠だ", { flag: 1 }),
+    row("bbbb3", "（シークレットダイス）"),
+    row("bbbb4", "(ウィスパー受信:abc) ひそひそ"),
+    row("bbbb5", "(公開:#abcde 発言者ID:x) 秘密"),
+    row("bbbb6", "@x& ひそひそ"),
+    row("bbbb7", "雑談", { type: "2" }),
+    row("bbbb8", "古い", { date: now - 60 }),
+    row(
+      "bbbb9",
+      '&quot;見て&quot; <a href="https://a.example/" target="_blank">https://a.example/</a>',
+    ),
+    row("bbbc1", "&lt;炎の剣&gt;を抜く"),
+    row("aaaaa", "履歴"),
+  ];
+  scan();
+  scan();
+  assert.deepEqual(spoken(posted), [
+    ["メリッサ", "<炎の剣>を抜く"],
+    ["メリッサ", '"見て" https://a.example/'],
+    ["メリッサ", "同じID"],
+  ]);
+  room.value = "room2";
+  scan();
+  assert.match(posted.at(-1).payload, /部屋が変わりました/);
+});
+
+test("OnsenRoom reads typed angle brackets with Irodori v5 only", () => {
+  const context = vm.createContext({});
+  run(context, "onsenroom");
+  const now = Math.floor(Date.now() / 1000);
+  const read = (text, v5) =>
+    context.__trpgOnsenroom.dialogue(
+      [now, "#000000", "メリッサ", text, "aaaaa", 0, "1"],
+      "1",
+      0,
+      v5,
+    )?.text ?? null;
+  assert.equal(read("&lt;炎の剣&gt;を抜く", true), "<炎の剣>を抜く");
+  assert.equal(read("&lt;炎の剣&gt;を抜く", false), null);
+  assert.equal(read("&lt;炎の剣&gt;を抜く"), null);
+  assert.equal(read("＜炎の剣＞を抜く", false), "＜炎の剣＞を抜く");
+  // Markup of the page's own, and hidden lines, are read with neither.
+  for (const text of [
+    "<b>太字</b>",
+    "(秘) &lt;罠&gt;だ",
+    "（プロット）",
+    "（シークレットダイス）",
+    "(公開:#abcde 発言者ID:x) &lt;罠&gt;だ",
+  ])
+    assert.equal(read(text, true), null, text);
+});
+
+test("Tekey forwards lines open to everyone from the chosen tab", async () => {
+  const posted = [];
+  const store = (state) => ({
+    getState: () => state,
+    subscribe: (f) => ((state.changed = f), () => (state.changed = null)),
+  });
+  const chatState = {
+    isInitial: false,
+    activeTabs: { main: "t2" },
+    tabsLog: { t1: [{ chatID: "old" }] },
+  };
+  const roomState = {
+    roomID: "room1",
+    chatTabs: [
+      { tabID: "t2", name: "秘密", scope: ["u1"], order: 0 },
+      { tabID: "t1", name: "メイン", scope: [], order: 1 },
+    ],
+  };
+  const hook = (value) => ({
+    memoizedState: { memoizedState: null, next: { memoizedState: value } },
+  });
+  const chatArea = {
+    __reactFiber$x: {
+      memoizedState: null,
+      return: {
+        ...hook([() => {}, [store(chatState), () => {}]]),
+        return: hook([() => {}, [store(roomState), () => {}]]),
+      },
+    },
+  };
+  const context = vm.createContext({
+    ...base(posted, { adapter: "tekey", contextId: "room1", channel: "t1" }),
+    location: { origin: "https://tekey.jp" },
+    document: { getElementById: () => chatArea },
+  });
+  run(context, "tekey");
+  const found = context.__trpgTekey.inspect();
+  assert.equal(found.channel, "t1");
+  assert.deepEqual(
+    [...found.channels].map((c) => c.name),
+    ["メイン"],
+  );
+  run(context, "page");
+  assert.equal((await context.__trpgCollectorReady).ok, true);
+  let n = 0;
+  const say = (text, changes = {}) => {
+    chatState.tabsLog = {
+      ...chatState.tabsLog,
+      t1: [
+        ...chatState.tabsLog.t1,
+        {
+          chatID: `c${++n}`,
+          tabID: "t1",
+          uid: "u1",
+          name: "メリッサ",
+          text,
+          scope: [],
+          timestamp: Date.now(),
+          ...changes,
+        },
+      ],
+    };
+    chatState.changed?.();
+  };
+  say("秘話", { scope: ["u1", "u2"] });
+  say("範囲不明", { scope: undefined });
+  say("2d6 → 7", { dicerollIndex: 3 });
+  say("ログインしました", { uid: "tekey-system" });
+  say("メリッサのHPを-5 (10 → 5)");
+  say("古い", { timestamp: Date.now() - 60000 });
+  say("|漆黒《しっこく》の**剣**だ");
+  assert.deepEqual(spoken(posted), [["メリッサ", "しっこくの剣だ"]]);
+  // A whisper opened to all later is not a new line.
+  chatState.tabsLog = {
+    t1: chatState.tabsLog.t1.map((m) => ({ ...m, scope: [] })),
+  };
+  chatState.changed();
+  assert.equal(spoken(posted).length, 1);
+  roomState.chatTabs = [{ tabID: "t1", name: "メイン", scope: ["u1"] }];
+  say("閉じたあと");
+  assert.equal(spoken(posted).length, 1);
+  assert.match(posted.at(-1).payload, /公開/);
+  assert.equal(chatState.changed, null);
+});
+
+// As much of an element as the Roll20 adapter reads.
+const element = (tagName, classes, children = [], changes = {}) => {
+  const el = {
+    nodeType: 1,
+    tagName,
+    classList: Object.assign(classes.split(" ").filter(Boolean), {
+      contains: (name) => classes.split(" ").includes(name),
+    }),
+    childNodes: children.map((c) =>
+      typeof c === "string" ? { nodeType: 3, nodeValue: c, textContent: c } : c,
+    ),
+    getAttribute: (name) => changes[name] ?? null,
+    dataset: {},
+    ...changes,
+  };
+  el.textContent = el.childNodes.map((c) => c.textContent).join("");
+  return el;
+};
+
+test("Roll20 forwards plain public lines, naming those said in a row", async () => {
+  const posted = [];
+  const lines = [];
+  let observer;
+  const root = { isConnected: true, querySelectorAll: () => lines };
+  const context = vm.createContext({
+    ...base(posted, { adapter: "roll20", contextId: "123", channel: "main" }),
+    MutationObserver: class {
+      constructor(f) {
+        observer = f;
+      }
+      observe() {}
+      disconnect() {}
+    },
+    campaign_id: 123,
+    location: { origin: "https://app.roll20.net" },
+    document: { querySelector: () => root, scripts: [] },
+  });
+  let n = 0;
+  const line = (classes, children, index = lines.length) => {
+    const el = element("DIV", `message ${classes}`, children, {
+      dataset: { messageid: `m${++n}` },
+      parentNode: root,
+    });
+    lines.splice(index, 0, el);
+    lines.forEach((l, i) => {
+      l.previousElementSibling = lines[i - 1] ?? null;
+      l.nextElementSibling = lines[i + 1] ?? null;
+    });
+    observer?.([{ addedNodes: [el] }]);
+  };
+  const by = (name) => element("SPAN", "by", [`${name}:`]);
+  line("general", [by("メリッサ"), "履歴"]);
+  run(context, "roll20", "page");
+  assert.equal((await context.__trpgCollectorReady).ok, true);
+  line("general", ["続きの", element("STRONG", "", ["発言"])]);
+  line("general", [by("メリッサ"), "さかのぼった履歴"], 0);
+  line("general whisper", [by("(From GM)"), "ひそひそ"]);
+  line("general", ["名前が分からない"]);
+  line("general private", [by("GM"), "秘密"]);
+  line("emote", [by("GM"), "手を振る"]);
+  line("rollresult", [by("GM"), "7"]);
+  line("general", [
+    by("GM"),
+    "攻撃 ",
+    element("SPAN", "inlinerollresult", ["15"]),
+  ]);
+  line("general newkind", [by("GM"), "新しい種類"]);
+  assert.match(posted.at(-1).payload, /newkind$/);
+  line("general you", [
+    element("DIV", "avatar"),
+    element("SPAN", "tstamp", ["10:00"]),
+    by("ゴブリン"),
+    "ぎゃあ",
+  ]);
+  assert.deepEqual(spoken(posted), [
+    ["メリッサ", "続きの発言"],
+    ["ゴブリン", "ぎゃあ"],
+  ]);
+});
+
+test("Roll20 message IDs give the time they were made", () => {
+  const context = vm.createContext({});
+  run(context, "roll20");
+  const digits =
+    "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz";
+  const now = Date.now();
+  let id = "";
+  for (let t = now, i = 0; i < 8; i++, t = Math.floor(t / 64))
+    id = digits[t % 64] + id;
+  assert.equal(context.__trpgRoll20.timeOf(`${id}abcdefghijkl`), now);
+  assert.equal(context.__trpgRoll20.timeOf("m1"), null);
+});

@@ -154,16 +154,17 @@
     );
   } else if (
     settings.adapter === "udonarium" &&
-    ["fly", "axe"].includes(settings.variant)
+    ["fly", "axe", "lily"].includes(settings.variant)
   ) {
     const axe = settings.variant === "axe";
-    const label = axe ? "AXE" : "Fly";
+    const lily = settings.variant === "lily";
+    const label = axe ? "AXE" : lily ? "リリィ" : "Fly";
     cleanup = () => globalThis.__trpgFly?.cancel();
     (async () => {
       try {
         const { tab, get } = await globalThis.__trpgFly.capture(
           settings.channel,
-          axe,
+          settings.variant,
         );
         if (stopped) return;
         const tabId = tab.identifier;
@@ -185,7 +186,9 @@
               "isPseudoDeleted",
               "isAfterWhisper",
             ]
-          : ["isOperationLog"];
+          : lily
+            ? ["isSystemToPL"]
+            : ["isOperationLog"];
         for (const m of tab.chatMessages) {
           if (typeof m.identifier !== "string")
             return fail(`${label}の発言IDを確認できません`);
@@ -215,7 +218,8 @@
                 m.isDicebot,
                 ...extraFlags.map((key) => m[key]),
               ].every((v) => typeof v === "boolean") ||
-              !Array.isArray(m.sendTo)
+              !Array.isArray(m.sendTo) ||
+              (lily && !Array.isArray(m.tags))
             )
               return fail(`${label}の発言の公開範囲を確認できません`);
             // Remember excluded IDs before inspecting any speech text. Revealing
@@ -230,12 +234,15 @@
               m.isDicebot ||
               extraFlags.some((key) => m[key]) ||
               (axe && (m.disclosedAt || m.replyTo || m.quoteOf)) ||
+              // Lily says votes and alarms as the last character to speak,
+              // without the dice system every typed line is tagged with.
+              (lily && !m.tags.length) ||
               m.sendTo.length
             ) {
               seen.add(m.identifier);
               return;
             }
-            const speakerId = axe ? m.sendFrom : m.characterIdentifier;
+            const speakerId = axe || lily ? m.sendFrom : m.characterIdentifier;
             if (typeof speakerId !== "string" || !speakerId) {
               seen.add(m.identifier);
               return;
@@ -249,7 +256,8 @@
               return fail(`${label}の本文または話者を確認できません`);
             // AXE supports inline formatting that may hide part of the source.
             // Collect plain lines and leave marked-up lines in the tabletop.
-            if (!m.text.trim() || (axe && /[<>{}^|`]/u.test(m.text))) {
+            const text = lily ? globalThis.__trpgFly.lilyText(m.text) : m.text;
+            if (!text.trim() || (axe && /[<>{}^|`]/u.test(text))) {
               seen.add(m.identifier);
               return;
             }
@@ -261,7 +269,7 @@
                 id: speakerId,
                 name: m.name,
               },
-              text: m.text,
+              text,
               occurredAt: new Date(m.timestamp).toISOString(),
               channel: "main",
             });
@@ -533,6 +541,161 @@
         `ココフォリア / ${initial.channels.find((c) => c.id === target).name} / 新規公開発言のみ / ダイス結果は読みません`,
       );
       scan();
+    } catch (e) {
+      fail(e.message);
+    }
+  } else if (settings.adapter === "onsenroom") {
+    try {
+      const api = globalThis.__trpgOnsenroom;
+      const initial = api.inspect();
+      const target = settings.channel;
+      if (
+        initial.contextId !== settings.contextId ||
+        !api.CHANNELS.some((c) => c.id === target)
+      )
+        throw new Error("オンセンルームの部屋と公開タブを確認してください");
+      const since = api.now() - 10000;
+      let previous = initial.rows;
+      const keyOf = (row) => {
+        const key = api.key(row);
+        if (!key) throw new Error("オンセンルームの発言IDを確認できません");
+        return key;
+      };
+      for (const row of previous) seen.add(keyOf(row));
+      const scan = () => {
+        if (stopped) return;
+        try {
+          const { contextId, rows } = api.inspect();
+          if (contextId !== settings.contextId)
+            throw new Error(
+              "オンセンルームの部屋が変わりました。再接続してください",
+            );
+          if (rows === previous) return;
+          previous = rows;
+          // Newest first on the page.
+          for (const row of [...rows].reverse()) {
+            const messageId = keyOf(row);
+            if (seen.has(messageId)) continue;
+            const data = api.dialogue(row, target, since, settings.irodoriV5);
+            if (data) send({ ...data, messageId, contextId });
+            else seen.add(messageId);
+            if (stopped) return;
+          }
+        } catch (e) {
+          fail(e.message);
+        }
+      };
+      const timer = setInterval(scan, 500);
+      cleanup = () => clearInterval(timer);
+      ready(
+        `オンセンルーム / ${api.CHANNELS.find((c) => c.id === target).name} / 新規公開発言のみ`,
+      );
+    } catch (e) {
+      fail(e.message);
+    }
+  } else if (settings.adapter === "tekey") {
+    try {
+      const api = globalThis.__trpgTekey;
+      const initial = api.inspect();
+      const target = settings.channel;
+      const tab = initial.channels.find((c) => c.id === target);
+      if (initial.contextId !== settings.contextId || !tab)
+        throw new Error("Tekeyのルームと公開タブを確認してください");
+      let previous = initial.lines(target);
+      for (const m of previous) seen.add(m.chatID);
+      const scan = () => {
+        if (stopped) return;
+        try {
+          const current = api.inspect(initial.stores);
+          if (
+            current.contextId !== settings.contextId ||
+            !current.channels.some((c) => c.id === target)
+          )
+            throw new Error(
+              "Tekeyの対象タブが公開ではありません。取得を停止しました",
+            );
+          const lines = current.lines(target);
+          if (lines === previous) return;
+          previous = lines;
+          for (const m of lines) {
+            const messageId = m?.chatID;
+            if (typeof messageId !== "string" || !messageId)
+              throw new Error("Tekeyの発言IDを確認できません");
+            if (seen.has(messageId)) continue;
+            const data = api.dialogue(m, target, connectedAt - 10000);
+            if (data)
+              send({ ...data, messageId, contextId: settings.contextId });
+            else seen.add(messageId);
+            if (stopped) return;
+          }
+        } catch (e) {
+          fail(e.message);
+        }
+      };
+      const unsubscribe = initial.stores.chat.subscribe(scan);
+      const timer = setInterval(scan, 1000);
+      cleanup = () => {
+        unsubscribe();
+        clearInterval(timer);
+      };
+      ready(`Tekey / ${tab.name} / 新規公開発言のみ / ダイス結果は読みません`);
+    } catch (e) {
+      fail(e.message);
+    }
+  } else if (settings.adapter === "roll20") {
+    try {
+      const api = globalThis.__trpgRoll20;
+      const { root, contextId } = api.inspect();
+      if (contextId && contextId !== settings.contextId)
+        throw new Error("Roll20のゲームが変わりました。再接続してください");
+      const lines = () => root.querySelectorAll("[data-messageid]");
+      for (const el of lines()) seen.add(el.dataset.messageid);
+      const reported = new Set();
+      const receive = (el) => {
+        const messageId = el.dataset?.messageid;
+        if (stopped || !messageId || seen.has(messageId)) return;
+        // Older lines are put in above the ones already here.
+        let next = el.nextElementSibling;
+        while (next && !seen.has(next.dataset?.messageid))
+          next = next.nextElementSibling;
+        const older = !!next;
+        const time = api.timeOf(messageId);
+        const { data, unknown } =
+          older || (time !== null && time < connectedAt - 10000)
+            ? {}
+            : api.dialogue(el);
+        if (data)
+          return send({ ...data, messageId, contextId: settings.contextId });
+        seen.add(messageId);
+        if (unknown && !reported.has(unknown)) {
+          reported.add(unknown);
+          emit(
+            "diagnostic",
+            `Roll20 / 接続中 / 知らない種類の発言は読みません: ${unknown}`,
+          );
+        }
+      };
+      const observer = new MutationObserver((changes) => {
+        try {
+          const added = changes.flatMap((change) => [...change.addedNodes]);
+          for (const el of added) if (el.parentNode === root) receive(el);
+        } catch (e) {
+          fail(e.message);
+        }
+      });
+      observer.observe(root, { childList: true });
+      const timer = setInterval(() => {
+        if (
+          !root.isConnected ||
+          document.querySelector("#textchat .content") !== root
+        )
+          fail("Roll20のチャット欄が変わりました。再接続してください");
+      }, 1000);
+      cleanup = () => {
+        observer.disconnect();
+        clearInterval(timer);
+      };
+      ready("Roll20 / 新規公開発言のみ / ダイス結果は読みません");
     } catch (e) {
       fail(e.message);
     }

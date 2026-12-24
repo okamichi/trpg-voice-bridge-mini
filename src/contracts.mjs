@@ -54,7 +54,16 @@ export function participantMessageSchema(input, v5 = false) {
   return input;
 }
 // The VTTs a Collector may name as its source.
-const ADAPTERS = ["fvtt", "udonarium", "ccfolia", "kagaribi", "fixture"];
+const ADAPTERS = [
+  "fvtt",
+  "udonarium",
+  "ccfolia",
+  "kagaribi",
+  "onsenroom",
+  "roll20",
+  "tekey",
+  "fixture",
+];
 export function eventSchema(e, v5 = false) {
   check(
     e?.schemaVersion === 1 && id(e.eventId) && id(e.roomId) && id(e.sessionId),

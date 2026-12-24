@@ -1,5 +1,17 @@
 const form = document.getElementById("settings"),
   status = document.getElementById("status");
+const NAMES = {
+  fvtt: "FVTT",
+  ccfolia: "ココフォリア",
+  kagaribi: "篝火 Kagaribi",
+  onsenroom: "オンセンルーム",
+  roll20: "Roll20",
+  tekey: "Tekey",
+  udonarium: "ユドナリウム",
+  fly: "ユドナリウム with Fly",
+  axe: "ユドナリウム AXE",
+  lily: "ユドナリウムリリィ",
+};
 let detected,
   tabId,
   site,
@@ -55,7 +67,7 @@ async function detect() {
     if (sequence !== detectSequence) return;
     detected = result;
     document.getElementById("detected").textContent =
-      `${detected.adapter === "kagaribi" ? "篝火 Kagaribi" : detected.adapter === "fvtt" ? "FVTT" : detected.adapter === "ccfolia" ? "ココフォリア" : detected.variant === "axe" ? "ユドナリウム AXE" : detected.variant === "fly" ? "ユドナリウム with Fly" : "ユドナリウム"} / ${detected.contextId || "部屋の識別名を入力してください"}`;
+      `${NAMES[detected.variant ?? detected.adapter]} / ${detected.contextId || "部屋の識別名を入力してください"}`;
     form.elements.contextId.value =
       detected.contextId ||
       form.elements.contextId.value ||
@@ -69,10 +81,11 @@ async function detect() {
     for (const c of detected.channels ?? []) {
       const option = document.createElement("option");
       option.value = c.id;
-      option.textContent =
-        detected.adapter === "ccfolia"
-          ? c.name || "無名のタブ"
-          : `${c.name || "無名のタブ"} (${c.id})`;
+      option.textContent = ["ccfolia", "onsenroom", "tekey"].includes(
+        detected.adapter,
+      )
+        ? c.name || "無名のタブ"
+        : `${c.name || "無名のタブ"} (${c.id})`;
       choices.append(option);
     }
     choices.value = detected.channel || "";
