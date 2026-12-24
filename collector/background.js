@@ -136,7 +136,14 @@ async function connect(settings, tabId) {
   });
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ["ccfolia.js", "kagaribi.js"],
+    files: [
+      "ccfolia.js",
+      "kagaribi.js",
+      "onsenroom.js",
+      "roll20.js",
+      "tekey.js",
+      "dodontof2.js",
+    ],
     world: "MAIN",
   });
   await chrome.scripting.executeScript({
@@ -197,8 +204,13 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
           "udonarium",
           "fly",
           "axe",
+          "lily",
           "ccfolia",
           "kagaribi",
+          "onsenroom",
+          "roll20",
+          "tekey",
+          "dodontof2",
         ].includes(m.mode ?? "auto")
       )
         throw new Error("取得方式が不正です");
@@ -209,7 +221,14 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       });
       await chrome.scripting.executeScript({
         target: { tabId: m.tabId },
-        files: ["ccfolia.js", "kagaribi.js"],
+        files: [
+          "ccfolia.js",
+          "kagaribi.js",
+          "onsenroom.js",
+          "roll20.js",
+          "tekey.js",
+          "dodontof2.js",
+        ],
         world: "MAIN",
       });
       const [result] = await chrome.scripting.executeScript({
@@ -256,6 +275,79 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
             }
           }
           if (
+            mode === "roll20" ||
+            (mode === "auto" && location.hostname === "app.roll20.net")
+          ) {
+            try {
+              const { contextId } = globalThis.__trpgRoll20.inspect();
+              return {
+                adapter: "roll20",
+                contextId,
+                channel: "main",
+                site: location.origin + "/editor/" + contextId,
+              };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }
+          if (
+            mode === "tekey" ||
+            (mode === "auto" && location.hostname === "tekey.jp")
+          ) {
+            try {
+              const { contextId, channel, channels } =
+                globalThis.__trpgTekey.inspect();
+              return {
+                adapter: "tekey",
+                contextId,
+                channel,
+                channels,
+                site: location.origin + "/game/" + contextId,
+              };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }
+          if (
+            mode === "dodontof2" ||
+            (mode === "auto" &&
+              /^\/DodontoF2(?:\/|$)/.test(location.pathname) &&
+              document.getElementById("windows"))
+          ) {
+            try {
+              const { contextId, channel, channels } =
+                globalThis.__trpgDodontof2.inspect();
+              return {
+                adapter: "dodontof2",
+                contextId,
+                channel,
+                channels,
+                site: location.origin + "/DodontoF2/room/" + contextId,
+              };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }
+          if (
+            mode === "onsenroom" ||
+            (mode === "auto" &&
+              document.getElementById("id_room_id") &&
+              document.getElementById("comment_space"))
+          ) {
+            try {
+              const { contextId } = globalThis.__trpgOnsenroom.inspect();
+              return {
+                adapter: "onsenroom",
+                contextId,
+                channel: "1",
+                channels: globalThis.__trpgOnsenroom.CHANNELS,
+                site: location.origin + "/rooms/" + contextId,
+              };
+            } catch (e) {
+              return { error: e.message };
+            }
+          }
+          if (
             (mode === "auto" || mode === "fvtt") &&
             globalThis.game?.ready &&
             typeof game.world?.id === "string"
@@ -271,16 +363,24 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
           const axe =
             mode === "axe" ||
             (mode === "auto" && /^Udonarium Axe\b/i.test(document.title));
+          const lily =
+            mode === "lily" ||
+            (mode === "auto" && /^UdonariumLily\b/i.test(document.title));
           if (
             axe ||
+            lily ||
             mode === "fly" ||
             (mode === "auto" && /^Udonarium with Fly\b/i.test(document.title))
           ) {
+            const variant = axe ? "axe" : lily ? "lily" : "fly";
             try {
-              const { tab, list } = await globalThis.__trpgFly.capture("", axe);
+              const { tab, list } = await globalThis.__trpgFly.capture(
+                "",
+                variant,
+              );
               return {
                 adapter: "udonarium",
-                variant: axe ? "axe" : "fly",
+                variant,
                 contextId: "",
                 channel: tab.identifier,
                 channels: list.chatTabs

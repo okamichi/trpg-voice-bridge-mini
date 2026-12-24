@@ -2,19 +2,31 @@
 // Observe one normal lookup briefly to obtain the original, stable model IDs.
 // Never inspect the contents of other tabs or enumerate the object registry.
 (() => {
-  if (globalThis.__trpgFly?.version === 2) return;
+  if (globalThis.__trpgFly?.version === 3) return;
   let cancel, axeRegistry;
   const publicAxeTab = (tab) =>
     tab?.aliasName === "chat-tab" &&
     tab.plCanView === true &&
     tab.guestCanView === true &&
     tab.isSystemTab === false;
+  // What a Lily line says aloud: ruby gives its reading, and a line that is a
+  // command, or the remote control's record of one, says nothing.
+  const lilyText = (text) =>
+    /^\s*[sSｓＳ]?[tTｔＴ]?[:：&＆]/.test(text) ||
+    /^(?:バフを付与 .* > |バフのRを減少 |0R以下のバフを消去 )\[/s.test(text) ||
+    /^\[[^\]]*\]変更\[[^\]]*\]＞/.test(text)
+      ? ""
+      : text.replace(/[|｜][^|｜\s]+?《(.+?)》/g, "$1");
   globalThis.__trpgFly = {
-    version: 2,
+    lilyText,
+    version: 3,
     publicAxeTab,
     cancel: () => cancel?.(),
-    capture(channel = "", axe = false) {
+    capture(channel = "", variant = "fly") {
       cancel?.();
+      const axe = variant === "axe",
+        lily = variant === "lily",
+        label = lily ? "リリィ" : "Fly";
       return new Promise((resolve, reject) => {
         const descriptor = Object.getOwnPropertyDescriptor(
             Map.prototype,
@@ -40,7 +52,7 @@
         };
         const abort = () => {
           restore();
-          reject(new Error("Flyの取得を中断しました"));
+          reject(new Error(`${axe ? "AXE" : label}の取得を中断しました`));
         };
         function findAxeTab(registry) {
           const get = (id) => original.call(registry, id);
@@ -84,19 +96,23 @@
               } else if (
                 value?.aliasName === "chat-tab" &&
                 value.identifier === key &&
-                (!channel || key === channel)
+                (!channel || key === channel || lily)
               ) {
                 const list = original.call(this, "ChatTabList");
+                // Lily's tabs are all open to everyone, so any of them leads
+                // to the chosen one, whichever is on screen.
+                const tab =
+                  lily && channel ? original.call(this, channel) : value;
                 if (
                   list?.aliasName === "chat-tab-list" &&
                   Array.isArray(list.chatTabs) &&
-                  list.chatTabs.includes(value) &&
-                  Array.isArray(value.chatMessages)
+                  list.chatTabs.includes(tab) &&
+                  Array.isArray(tab.chatMessages)
                 ) {
                   const registry = this;
                   restore();
                   resolve({
-                    tab: value,
+                    tab,
                     list,
                     get: (id) => original.call(registry, id),
                   });
@@ -121,8 +137,8 @@
                 axe
                   ? "AXEの公開チャットを取得できません。チャットタブを切り替えてから、もう一度お試しください"
                   : channel
-                    ? `Flyの対象チャット「${channel}」を開いて、もう一度接続してください`
-                    : "Flyのチャット画面を開いて、もう一度確認してください",
+                    ? `${label}の対象チャット「${channel}」を開いて、もう一度接続してください`
+                    : `${label}のチャット画面を開いて、もう一度確認してください`,
               ),
             );
           },
