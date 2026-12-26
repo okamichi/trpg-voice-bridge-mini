@@ -217,6 +217,22 @@ export const miniReason = (reason) =>
 export const inviteUrl = (clientId) =>
   `https://discord.com/oauth2/authorize?client_id=${clientId}&scope=bot+applications.commands&permissions=3247104`;
 
+// Shown at every start: Discord offers no invitation of its own, and a bot
+// already in one server may still be wanted in another.
+export const inviteGuide = (clientId) => `
+### Bridge Bot をサーバへ招待する方法 ###
+初めて使うとき、サーバーに招待し直すとき、新しいサーバーに招待するときは、サーバーの管理者権限を持つ人に次の招待URLを開いてもらい、Botをサーバーに招待してください。すでに招待してあれば、何もしなくてかまいません。
+招待URL：${inviteUrl(clientId)}
+
+※招待URLを開くと「アプリケーションが非公開」と出る場合は、Botの公開設定がオフで、Botの持ち主しか招待できない状態です。招待の間だけ、Botの持ち主がオンにしてください。
+  1. Discord Developer Portal（ https://discord.com/developers/applications ）でBotのアプリを開きます。
+  2. 左のメニューの「Bot」を開きます。
+  3. 「Public Bot（公開Bot）」をオンにして、「Save Changes」で保存します。
+  4. サーバーの管理者に、同じ招待URLをもう一度開いてもらいます。
+  招待が終わったら、オフに戻すのがおすすめです。オンの間は、招待URLを知っている人なら誰でも、自分のサーバーにこのBotを入れられます。オフに戻しても、すでに入ったサーバーからは抜けません。
+  オフに戻すときに「非公開のアプリにはデフォルトの認証リンクを設定できない」という内容のエラーが出たら、左のメニューの「Installation」で「Install Link」を「None」にして保存し、もう一度オフにしてください。
+`;
+
 export class MiniDiscord {
   // tts() gives { status, error } of the bundled speech.cpp. family is its
   // model's, as voiceConstraints() gives it: help, hints and the list follow it.

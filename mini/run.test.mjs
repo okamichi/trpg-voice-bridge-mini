@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assistOption, designerOption, runMini } from "./run.mjs";
+import {
+  TOKEN_GUIDE,
+  assistOption,
+  designerOption,
+  readyGuide,
+  runMini,
+} from "./run.mjs";
+import { inviteGuide, inviteUrl } from "./discord.mjs";
 
 test("--assist-llm-endpoint is for v5 and takes a URL and a timeout", () => {
   assert.equal(assistOption(undefined, undefined, true), undefined);
@@ -66,4 +73,26 @@ test("the old option names are unknown and the external server keeps its rules",
     runMini({ args: ["--irodori-tts-server-v5", "--model", "irodori-tts"] }),
     /--irodori-tts-server-v5 は保存先 data と外部TTSを使います/,
   );
+});
+
+test("the invitation guide carries the bot's own URL and the Public Bot steps", () => {
+  const guide = inviteGuide("123456789012345678");
+  assert.ok(guide.includes(inviteUrl("123456789012345678")));
+  assert.match(guide, /アプリケーションが非公開/);
+  assert.match(guide, /Public Bot/);
+  assert.match(guide, /Install Link/);
+});
+
+test("the last lines of a start say how to connect the Collector", () => {
+  const guide = readyGuide(8091);
+  assert.match(guide, /^### 準備完了 ###\n準備ができました/);
+  assert.match(guide, /\/bridge join/);
+  assert.match(guide, /「このタブを接続」/);
+  assert.ok(guide.includes("http://127.0.0.1:8091"));
+});
+
+test("a start without a token says how to make the bot", () => {
+  assert.match(TOKEN_GUIDE, /discord\.com\/developers\/applications/);
+  assert.match(TOKEN_GUIDE, /New Application/);
+  assert.match(TOKEN_GUIDE, /Reset Token/);
 });

@@ -8,7 +8,7 @@ import { probePort } from "../src/runtime/startup.mjs";
 import { modelFamily, v5Tuning } from "../src/voice-constraints.mjs";
 import { createMini } from "./app.mjs";
 import { openDataDir } from "./data-dir.mjs";
-import { inviteUrl } from "./discord.mjs";
+import { inviteGuide } from "./discord.mjs";
 import { MINI_MODEL, V4_STEPS, V5_STEPS } from "./model.mjs";
 import {
   MODEL_ENV,
@@ -36,6 +36,21 @@ const port = (value, fallback, label) => {
 const validToken = (token) =>
   token.length > 0 && token.length <= 200 && !/\s/.test(token);
 
+// Shown when no token is saved, which is all a start can tell of a bot that
+// has not been made yet.
+export const TOKEN_GUIDE = `
+Discord Botのトークンがまだ登録されていません。
+
+### Discord Bot を作る方法 ###
+すでにBotを作ってある場合は、1と2は不要です。
+  1. Discord Developer Portal（ https://discord.com/developers/applications ）を開き、「New Application」を押して、名前を付けて作成します。
+  2. 左のメニューの「Bot」を開きます。「Privileged Gateway Intents」は、すべてオフのままにします。
+  3. 「Bot」の画面で「Reset Token」を押し、表示されたトークンをコピーします。トークンは一度しか表示されません。パスワードと同じなので、人に見せないでください。
+     すでに使っているBotで「Reset Token」を押すと、前のトークンは使えなくなります。控えがあれば、それを使ってください。
+  4. 下にトークンを貼り付けて、Enterを押します。入力した値は、保存先のdiscord.jsonに保存されます。
+サーバーへの招待の方法は、ログインしたあとに表示します。
+`;
+
 async function askToken(first) {
   if (!process.stdin.isTTY)
     throw exposed(
@@ -45,7 +60,7 @@ async function askToken(first) {
     );
   console.log(
     first
-      ? "\nDiscord Botのトークンを貼り付けて、Enterを押してください。\n（Discord Developer PortalのBotのページで発行できます。入力した値は保存先のdiscord.jsonに保存されます）"
+      ? TOKEN_GUIDE
       : "\nもう一度、Discord Botのトークンを貼り付けて、Enterを押してください。",
   );
   const terminal = createInterface({
@@ -126,6 +141,15 @@ async function announceAssist({ endpoint, timeoutMs }, designerAi) {
     );
   }
 }
+
+// The last lines of a start. No Collector is connected yet, so they say how.
+export const readyGuide = (port) => `### 準備完了 ###
+準備ができました。次の順に進めてください。
+  1. Discordでボイスチャンネルに入り、テキストチャンネルで /bridge join を実行します。
+  2. Collectorをつなぎます。ChromeでVTTの部屋を開き、拡張機能のCollectorのアイコンから「このタブを接続」を押してください。つなぐまで、チャットは読み上げません。
+     初めてつなぐときは、Discordに出る確認コードがCollectorの表示と同じか確かめて「承認」を押し、もう一度「このタブを接続」を押します。
+     Collectorの接続先（Bridge URL）：http://127.0.0.1:${port}
+終了するにはCtrl+Cを押します。`;
 
 // layout() gives { speechDir, speechPlace, model, modelHint } for this start,
 // model being the GGUF Mini carries: the package and the source tree keep
@@ -427,13 +451,8 @@ export async function runMini({
 
     const client = mini.discord.bot?.client;
     console.log(`Discord Bot「${bot.botName}」でログインしました。`);
-    if (client?.user && !client.guilds.cache.size)
-      console.log(
-        `Botをサーバーに招待してください：\n${inviteUrl(client.user.id)}`,
-      );
-    console.log(
-      `Collectorの接続先：http://127.0.0.1:${bridgePort}\n準備ができました。Discordで /bridge join を実行してください。終了するにはCtrl+Cを押します。`,
-    );
+    if (client?.user) console.log(inviteGuide(client.user.id));
+    console.log(readyGuide(bridgePort));
   } catch (error) {
     await stop();
     throw error;
