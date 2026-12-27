@@ -63,6 +63,7 @@ const ADAPTERS = [
   "roll20",
   "tekey",
   "dodontof2",
+  "generic",
   "fixture",
 ];
 export function eventSchema(e, v5 = false) {

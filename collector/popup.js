@@ -12,10 +12,18 @@ const NAMES = {
   fly: "ユドナリウム with Fly",
   axe: "ユドナリウム AXE",
   lily: "ユドナリウムリリィ",
+  generic: "汎用ツール（クリック選択）",
+};
+const PICKED = {
+  none: "未選択",
+  picking: "選択中（ページの上でクリックしてください）",
+  selected: "選択済み",
+  watching: "取得中（選び直すときは、先に「取得を停止」）",
 };
 let detected,
   tabId,
   site,
+  origin,
   detectSequence = 0,
   busy = false;
 async function send(message) {
@@ -58,6 +66,12 @@ async function detect() {
   document.getElementById("connect").disabled = true;
   document.getElementById("detected").textContent =
     "現在のタブを確認しています…";
+  const generic = form.elements.mode.value === "generic";
+  document.getElementById("genericField").hidden = !generic;
+  document.getElementById("genericNotice").hidden = !generic;
+  document.getElementById("modeNotice").hidden = generic;
+  document.getElementById("pick").disabled = true;
+  document.getElementById("picked").textContent = "";
   try {
     const saved = await chrome.storage.local.get(["rooms"]);
     const result = await send({
@@ -95,7 +109,12 @@ async function detect() {
     choices.value = detected.channel || "";
     document.getElementById("channelSelectField").hidden =
       !detected.channels?.length;
-    document.getElementById("connect").disabled = false;
+    document.getElementById("pick").disabled =
+      detected.selection === "watching";
+    document.getElementById("picked").textContent =
+      PICKED[detected.selection] ?? "";
+    document.getElementById("connect").disabled =
+      generic && !detected.selectionId;
     const d = await chrome.storage.session.get("diagnostic");
     status.textContent = d.diagnostic ?? "未接続";
   } catch (e) {
@@ -112,8 +131,10 @@ async function detect() {
     });
     tabId = tab.id;
     const url = new URL(tab.url);
+    origin = url.origin;
     site = url.origin + url.pathname;
-    form.elements.mode.value = saved.modes?.[site] || "auto";
+    form.elements.mode.value =
+      saved.modes?.[site] || saved.modes?.[origin] || "auto";
     await detect();
   } catch (e) {
     status.textContent = e.message;
@@ -122,9 +143,22 @@ async function detect() {
 })();
 form.elements.mode.onchange = async () => {
   const modes = (await chrome.storage.local.get("modes")).modes ?? {};
-  modes[site] = form.elements.mode.value;
+  // A path may be an invitation: 汎用ツール is remembered for the whole site.
+  delete modes[site];
+  delete modes[origin];
+  modes[form.elements.mode.value === "generic" ? origin : site] =
+    form.elements.mode.value;
   await chrome.storage.local.set({ modes });
   await detect();
+};
+document.getElementById("pick").onclick = async () => {
+  try {
+    await send({ type: "pick", tabId });
+    // The rest is done on the page.
+    window.close();
+  } catch (e) {
+    status.textContent = e.message;
+  }
 };
 form.onsubmit = async (e) => {
   e.preventDefault();
@@ -175,8 +209,11 @@ form.onsubmit = async (e) => {
       }
       throw e;
     }
+    if (detected.adapter === "generic") await detect();
     status.textContent =
-      "接続しました。声を付けたキャラとして公開発言すると、Discordで読み上げます。";
+      form.elements.mode.value === "generic"
+        ? "接続しました。声を付けたキャラ名で、「；」か「;」から始めて公開発言すると、Discordで読み上げます。"
+        : "接続しました。声を付けたキャラとして公開発言すると、Discordで読み上げます。";
   } catch (e) {
     status.textContent = e.message;
   } finally {
@@ -186,7 +223,8 @@ form.onsubmit = async (e) => {
 };
 document.getElementById("stop").onclick = async () => {
   try {
-    await send({ type: "stop" });
+    await send({ type: "stop", tabId });
+    if (form.elements.mode.value === "generic") await detect();
     status.textContent = "停止しました";
   } catch (e) {
     status.textContent = e.message;

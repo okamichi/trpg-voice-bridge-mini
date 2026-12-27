@@ -5,18 +5,18 @@ const status = (diagnostic) => chrome.storage.session.set({ diagnostic });
 async function restore() {
   if (!active) {
     const d = await chrome.storage.session.get("active");
-    active = d.active ?? null;
+    active ??= d.active ?? null;
   }
   return active;
 }
-async function request(path, body) {
-  const s = active.settings;
+async function request(path, body, connection = active) {
+  const s = connection.settings;
   const r = await fetch(s.bridge + path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${s.token}`,
-      "X-Collector-Id": active.collectorId,
+      "X-Collector-Id": connection.collectorId,
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(5000),
@@ -28,8 +28,8 @@ async function request(path, body) {
     });
   return data;
 }
-function source() {
-  const s = active.settings;
+function source(connection = active) {
+  const s = connection.settings;
   return {
     adapter: s.adapter,
     instanceId: s.instanceId,
@@ -39,11 +39,13 @@ function source() {
 async function heartbeat() {
   await restore();
   if (!active || active.initializing) return;
+  const connection = active;
   const state = await request("/api/v1/collectors/heartbeat", {
     source: source(),
     collectorId: active.collectorId,
     diagnostic: active.diagnostic ?? "接続中",
   });
+  if (active !== connection) return;
   if (state.sessionId !== active.sessionId) {
     await stop();
     await status("卓が終了しました。再接続してください");
@@ -55,27 +57,115 @@ async function heartbeat() {
 }
 async function stop() {
   await restore();
-  if (active) {
-    try {
-      await request("/api/v1/collectors/disconnect", {
-        source: source(),
-        collectorId: active.collectorId,
-      });
-    } catch {}
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: active.tabId },
-        world: "MAIN",
-        func: () => globalThis.__trpgCollectorStop?.(),
-      });
-    } catch {}
-  }
+  // Nothing the page still sends belongs to a connection from here on.
+  const old = active;
   active = null;
   outbox = [];
   await chrome.storage.session.remove("active");
+  if (old) {
+    try {
+      await (isGeneric(old)
+        ? inDocument(old.settings, old.tabId, () =>
+            globalThis.__trpgGeneric?.stop(),
+          )
+        : chrome.scripting.executeScript({
+            target: { tabId: old.tabId },
+            world: "MAIN",
+            func: () => globalThis.__trpgCollectorStop?.(),
+          }));
+    } catch {}
+    try {
+      await request(
+        "/api/v1/collectors/disconnect",
+        { source: source(old), collectorId: old.collectorId },
+        old,
+      );
+    } catch {}
+  }
   await chrome.alarms.clear("trpg-heartbeat");
 }
+// 汎用ツール（クリック選択）: generic.js, in the extension's own world of the
+// document the chat was chosen in.
+const isGeneric = (connection) => connection?.settings.adapter === "generic";
+async function inDocument({ documentId }, tabId, func, args = []) {
+  const [result] = await chrome.scripting.executeScript({
+    target: { tabId, documentIds: [documentId] },
+    func,
+    args,
+  });
+  return result.result;
+}
+async function detectGeneric(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["fitted.js", "generic.js"],
+  });
+  const [{ result, documentId }] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => globalThis.__trpgGeneric.state(),
+  });
+  // Which document and choice a connection is for. What was chosen stays in
+  // the page.
+  await chrome.storage.session.set({
+    selection: { tabId, documentId, selectionId: result.selectionId },
+  });
+  return {
+    adapter: "generic",
+    contextId: "",
+    channel: "main",
+    instanceId: await instanceOf(result.origin),
+    selection: result.state,
+    selectionId: result.selectionId,
+    documentId,
+  };
+}
+async function startGeneric(settings, tabId, irodoriV5) {
+  const result = await inDocument(
+    settings,
+    tabId,
+    (options) => globalThis.__trpgGeneric.start(options),
+    [
+      {
+        selectionId: settings.selectionId,
+        connectionId: active.collectorId,
+        contextId: settings.contextId,
+        irodoriV5,
+      },
+    ],
+  );
+  if (!result?.ok) throw new Error(result?.error ?? "取得処理を開始できません");
+  active.diagnostic = "汎用ツール / 「；」か「;」で始まる新しい公開発言のみ";
+  await status(active.diagnostic);
+}
+async function endGeneric(connection, reason) {
+  if (active !== connection) return;
+  await stop();
+  await status(reason);
+}
+async function instanceOf(site) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(site),
+  );
+  return (
+    "vtt-" +
+    [...new Uint8Array(digest)]
+      .slice(0, 12)
+      .map((n) => n.toString(16).padStart(2, "0"))
+      .join("")
+  );
+}
 async function connect(settings, tabId) {
+  if (settings.adapter === "generic") {
+    const { selection } = await chrome.storage.session.get("selection");
+    if (
+      !settings.selectionId ||
+      selection?.tabId !== tabId ||
+      selection.documentId !== settings.documentId ||
+      selection.selectionId !== settings.selectionId
+    )
+      throw new Error("チャット欄を選んでください");
+  }
   await stop();
   const url = new URL(settings.bridge);
   if (
@@ -97,6 +187,15 @@ async function connect(settings, tabId) {
     collectorId: crypto.randomUUID(),
     initializing: true,
   };
+  const connection = active;
+  try {
+    await begin(settings, tabId);
+  } catch (e) {
+    if (active === connection) await stop();
+    throw e;
+  }
+}
+async function begin(settings, tabId) {
   const state = await request("/api/v1/collectors/connect", {
     source: source(),
     collectorId: active.collectorId,
@@ -108,6 +207,14 @@ async function connect(settings, tabId) {
     accepting: state.accepting,
   });
   await chrome.storage.session.set({ settings, active });
+  if (isGeneric(active))
+    await startGeneric(settings, tabId, state.irodoriV5 === true);
+  else await startPage(settings, tabId, state);
+  active.initializing = false;
+  await heartbeat();
+  await chrome.alarms.create("trpg-heartbeat", { periodInMinutes: 0.5 });
+}
+async function startPage(settings, tabId, state) {
   await chrome.scripting.executeScript({
     target: { tabId },
     files: ["relay.js"],
@@ -148,7 +255,7 @@ async function connect(settings, tabId) {
   });
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ["page.js"],
+    files: ["fitted.js", "page.js"],
     world: "MAIN",
   });
   const [initialized] = await chrome.scripting.executeScript({
@@ -156,13 +263,8 @@ async function connect(settings, tabId) {
     world: "MAIN",
     func: () => globalThis.__trpgCollectorReady,
   });
-  if (!initialized.result?.ok) {
-    await stop();
+  if (!initialized.result?.ok)
     throw new Error(initialized.result?.error ?? "取得処理を開始できません");
-  }
-  active.initializing = false;
-  await heartbeat();
-  await chrome.alarms.create("trpg-heartbeat", { periodInMinutes: 0.5 });
 }
 async function flush() {
   if (sending || !active) return;
@@ -177,11 +279,13 @@ async function flush() {
       }
       try {
         await request("/api/v1/events", item.event);
-        outbox.shift();
+        if (outbox[0] === item) outbox.shift();
       } catch (e) {
+        // Stopped meanwhile: the line went with its connection.
+        if (outbox[0] !== item) continue;
         await status(e.message);
         if (e.status && e.status !== 429 && e.status < 500) {
-          outbox.shift();
+          if (outbox[0] === item) outbox.shift();
           continue;
         }
         setTimeout(() => flush(), 1000);
@@ -200,6 +304,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       if (
         ![
           "auto",
+          "generic",
           "fvtt",
           "udonarium",
           "fly",
@@ -214,6 +319,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
         ].includes(m.mode ?? "auto")
       )
         throw new Error("取得方式が不正です");
+      if (m.mode === "generic") return detectGeneric(m.tabId);
       await chrome.scripting.executeScript({
         target: { tabId: m.tabId },
         files: ["fly.js"],
@@ -417,24 +523,24 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       });
       const d = result.result;
       if (!d || d.error) throw new Error(d?.error ?? "VTTを検出できません");
-      const digest = await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(d.site),
-      );
-      const instanceId =
-        "vtt-" +
-        [...new Uint8Array(digest)]
-          .slice(0, 12)
-          .map((n) => n.toString(16).padStart(2, "0"))
-          .join("");
       return {
         adapter: d.adapter,
         variant: d.variant,
         contextId: d.contextId,
         channel: d.channel,
         channels: d.channels,
-        instanceId,
+        instanceId: await instanceOf(d.site),
       };
+    }
+    if (m.type === "pick") {
+      if (sender.url !== chrome.runtime.getURL("popup.html"))
+        throw new Error("ポップアップから操作してください");
+      const { documentId } = await detectGeneric(m.tabId);
+      const result = await inDocument({ documentId }, m.tabId, () =>
+        globalThis.__trpgGeneric.pick(),
+      );
+      if (!result?.ok) throw new Error(result?.error ?? "選択を開始できません");
+      return { ok: true };
     }
     if (m.type === "connect") {
       if (sender.url !== chrome.runtime.getURL("popup.html"))
@@ -446,11 +552,33 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       if (sender.url !== chrome.runtime.getURL("popup.html"))
         throw new Error("ポップアップから停止してください");
       await stop();
+      // A choice being made in this tab, which has no connection yet.
+      if (m.tabId)
+        await chrome.scripting
+          .executeScript({
+            target: { tabId: m.tabId },
+            func: () => globalThis.__trpgGeneric?.stop(),
+          })
+          .catch(() => {});
       return { ok: true };
     }
     await restore();
     if (!active || sender.tab?.id !== active.tabId || sender.frameId !== 0)
       return {};
+    // Each way of collecting has its own path; nothing left over from the
+    // other, or from an earlier connection, is taken.
+    const generic = m.type.startsWith("generic-");
+    if (
+      generic !== isGeneric(active) ||
+      (generic &&
+        (m.connectionId !== active.collectorId ||
+          sender.documentId !== active.settings.documentId))
+    )
+      return {};
+    if (m.type === "generic-ended") {
+      await endGeneric(active, String(m.reason).slice(0, 300));
+      return {};
+    }
     if (m.type === "diagnostic") {
       const connection = active;
       connection.diagnostic = String(m.payload).slice(0, 300);
@@ -462,7 +590,7 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
       // a generic lease error in the popup.
       if (active === connection && !connection.initializing) await heartbeat();
     }
-    if (m.type === "event") {
+    if (m.type === "event" || m.type === "generic-event") {
       const p = m.payload;
       if (
         !p ||
@@ -502,6 +630,25 @@ chrome.runtime.onMessage.addListener((m, sender, respond) => {
     respond({ error: e.message });
   });
   return true;
+});
+// A page that went away without a word leaves no connection behind.
+const GONE =
+  "ページが閉じたか、読み込み直されました。もう一度チャット欄を選んでください";
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await restore();
+  if (isGeneric(active) && active.tabId === tabId)
+    await endGeneric(active, GONE);
+});
+chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+  if (change.status !== "complete") return;
+  await restore();
+  const connection = active;
+  if (!isGeneric(connection) || connection.tabId !== tabId) return;
+  try {
+    await inDocument(connection.settings, tabId, () => true);
+  } catch {
+    await endGeneric(connection, GONE);
+  }
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "trpg-heartbeat")

@@ -106,17 +106,16 @@ const candidate = (over = {}) => ({
   seed: 123456789,
   caption: "落ち着いた低い声の年配の男性。",
   line: "よく来たな。まずは座ってくれ。",
-  sampleStyle: "",
+  style: "",
   wav: pcmToWav(new Float32Array(48000).fill(0.1), 48000),
   ...over,
 });
 
 test("buildTvoice packs voice.json and the candidate's WAV", () => {
-  const c = candidate({ sampleStyle: "小声で" });
+  const c = candidate({ style: "小声で" });
   const { bytes, json, fileName } = buildTvoice({
     characterName: " 宿屋の主人 ",
     voiceName: "主人の声",
-    style: "ゆっくり話す",
     candidate: c,
     generator: { app: "test" },
   });
@@ -136,8 +135,7 @@ test("buildTvoice packs voice.json and the candidate's WAV", () => {
     caption: c.caption,
     seed: "123456789",
     sample: c.line,
-    sampleStyle: "小声で",
-    style: "ゆっくり話す",
+    style: "小声で",
   });
   assert.deepEqual(read.reference, {
     file: "reference.wav",
@@ -146,7 +144,7 @@ test("buildTvoice packs voice.json and the candidate's WAV", () => {
   });
 });
 
-test("buildTvoice leaves out the ways of speaking that were not given", () => {
+test("buildTvoice leaves out a way of speaking that was not given", () => {
   const { json } = buildTvoice({
     characterName: "A",
     voiceName: "A",
@@ -154,7 +152,6 @@ test("buildTvoice leaves out the ways of speaking that were not given", () => {
     generator: {},
   });
   assert.equal("style" in json.voice, false);
-  assert.equal("sampleStyle" in json.voice, false);
   assert.equal("speed" in json.voice, false);
 });
 
@@ -184,11 +181,10 @@ test("buildTvoice refuses what Mini would refuse", () => {
         voiceName: "x".repeat(201),
         caption: "",
         line: "",
-        sampleStyle: "x".repeat(201),
-        style: "  ",
+        style: "x".repeat(201),
       }),
     ).sort(),
-    ["caption", "characterName", "line", "sampleStyle", "style", "voiceName"],
+    ["caption", "characterName", "line", "style", "voiceName"],
   );
 });
 

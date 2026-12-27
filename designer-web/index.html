@@ -155,25 +155,17 @@
           <p class="field-error" data-for="line"></p>
         </div>
         <div class="field">
-          <label for="sample-style">試聴時の話し方（任意）</label>
-          <input
-            id="sample-style"
-            maxlength="200"
-            autocomplete="off"
-            placeholder="例：にこやかに、明るく"
-          />
-          <p class="field-error" data-for="sampleStyle"></p>
-        </div>
-        <div class="field">
-          <label for="style">普段の話し方（任意）</label>
+          <label for="style"
+            >話し方（任意：設定すれば棒読みになる確率が減ります）</label
+          >
           <input
             id="style"
             maxlength="200"
             autocomplete="off"
-            placeholder="例：ぶっきらぼうに、短く"
+            placeholder="例：にこやかに、明るく"
           />
           <p class="hint">
-            候補づくりには使いません。Mini に渡し、卓での読み上げに使います。
+            候補の声に使い、選んだ候補の話し方をそのまま卓での読み上げにも使います。どの台詞にも合う話し方を書いてください。
           </p>
           <p class="field-error" data-for="style"></p>
         </div>
@@ -197,11 +189,10 @@
         <ol id="candidates" class="candidates"></ol>
         <div class="row" id="adjust" hidden>
           <button type="button" id="remake" class="secondary">
-            選んだ候補の seed で作り直す
+            選んだ候補の声を元に作り直す
           </button>
           <span class="hint"
-            >声の説明や台詞を変えて、選んだ候補と同じ seed
-            で作ります。新しい候補として並びます。</span
+            >2番の声の説明・台詞・話し方を再度変更してから押してください。新しい候補として生成します。</span
           >
         </div>
       </section>
@@ -216,8 +207,11 @@
           <input id="trial-line" maxlength="500" autocomplete="off" />
         </div>
         <div class="field">
-          <label for="trial-style">話し方（任意）</label>
+          <label for="trial-style">話し方（空欄なら候補と同じ）</label>
           <input id="trial-style" maxlength="200" autocomplete="off" />
+          <p class="hint">
+            ここに書いた話し方は、この試し読みだけに使います。書き出すのは候補の話し方です。
+          </p>
         </div>
         <div class="row">
           <button type="button" id="try" class="secondary">この声で試す</button>

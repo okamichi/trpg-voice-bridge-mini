@@ -32,6 +32,22 @@ button {
   background: #8ce0cf;
   margin-right: 8px;
 }
+#genericField {
+  margin-bottom: 10px;
+}
+button:disabled {
+  opacity: 0.45;
+}
+.notice {
+  padding: 8px;
+  border-left: 3px solid #ffb84d;
+  background: #20364a;
+}
+.notice strong {
+  display: block;
+  margin-bottom: 6px;
+  color: #ffe14d;
+}
 #status {
   white-space: pre-wrap;
   color: #c5e7dc;
