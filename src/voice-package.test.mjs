@@ -96,12 +96,11 @@ function browserTvoice(over = {}) {
   return buildTvoice({
     characterName: "宿屋の主人",
     voiceName: "主人の声",
-    style: "ぶっきらぼうに、短く",
     candidate: {
       seed: 1222082386,
       caption: "落ち着いた低い声の年配の男性。",
       line: "よく来たな。まずは座ってくれ。",
-      sampleStyle: "小声で",
+      style: "ぶっきらぼうに、短く",
       wav: pcmToWav(pcm, 48000),
     },
     generator: { app: "test" },
@@ -133,7 +132,7 @@ test("a .tvoice the browser designer saves is the package Mini reads", async () 
       caption: "落ち着いた低い声の年配の男性。",
       seed: "1222082386",
       sample: "よく来たな。まずは座ってくれ。",
-      sampleStyle: "小声で",
+      sampleStyle: undefined,
       style: "ぶっきらぼうに、短く",
       speed: 1,
       voiceId: "none",

@@ -39,7 +39,6 @@ export function checkVoiceInput({
   voiceName,
   caption,
   line,
-  sampleStyle = "",
   style = "",
 }) {
   const errors = {};
@@ -53,9 +52,7 @@ export function checkVoiceInput({
     errors.caption = `声の説明は${CAPTION_MAX}文字以内です`;
   if (!lineOk(line))
     errors.line = `試聴する台詞は${LINE_MAX}文字以内の1行で入力してください（< > は使えません）`;
-  if (!styleOk(sampleStyle))
-    errors.sampleStyle = `試聴時の話し方は${STYLE_MAX}文字以内です`;
-  if (!styleOk(style)) errors.style = `普段の話し方は${STYLE_MAX}文字以内です`;
+  if (!styleOk(style)) errors.style = `話し方は${STYLE_MAX}文字以内です`;
   return errors;
 }
 
@@ -68,14 +65,13 @@ export function randomUuid() {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-// candidate: { seed, caption, line, sampleStyle, wav }; the voice's settings
-// are the ones the candidate was made with, so the file says how its
-// reference was made. Speed, steps and CFG are left to Mini's defaults.
+// candidate: { seed, caption, line, style, wav }; the voice's settings are the
+// ones the candidate was made with, so the file says how its reference was
+// made. Its way of speaking is also the one Mini reads lines with. Speed, steps and CFG are left to Mini's defaults.
 export function buildVoiceJson({
   packageId,
   characterName,
   voiceName,
-  style = "",
   candidate,
   generator,
 }) {
@@ -85,8 +81,7 @@ export function buildVoiceJson({
     seed: String(candidate.seed),
     sample: candidate.line,
   };
-  if (candidate.sampleStyle) voice.sampleStyle = candidate.sampleStyle;
-  if (style) voice.style = style;
+  if (candidate.style) voice.style = candidate.style;
   return {
     format: FORMAT,
     version: VERSION,
@@ -109,8 +104,7 @@ export function buildTvoice(input, date = new Date()) {
     voiceName: input.voiceName,
     caption: input.candidate.caption,
     line: input.candidate.line,
-    sampleStyle: input.candidate.sampleStyle,
-    style: input.style,
+    style: input.candidate.style,
   });
   const messages = Object.values(errors);
   if (wavSeconds(input.candidate.wav) > MAX_REFERENCE_SECONDS)

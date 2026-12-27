@@ -1501,12 +1501,11 @@ function tvoice({
   return buildTvoice({
     characterName,
     voiceName,
-    style: "ぶっきらぼうに、短く",
     candidate: {
       seed: 1222082386,
       caption: "落ち着いた低い声の年配の男性。",
       line: "よく来たな。まずは座ってくれ。",
-      sampleStyle: "",
+      style: "ぶっきらぼうに、短く",
       wav: pcmToWav(pcm, 48000),
     },
     generator: { app: "test" },

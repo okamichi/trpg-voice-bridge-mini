@@ -53,7 +53,6 @@ const fields = {
   voiceName: $("voice-name"),
   caption: $("caption"),
   line: $("line"),
-  sampleStyle: $("sample-style"),
   style: $("style"),
   count: $("count"),
   seed: $("seed"),
@@ -88,6 +87,10 @@ function restoreForm() {
     if (el.type === "checkbox") el.checked = data[k] === true;
     else if (typeof data[k] === "string") el.value = data[k];
   }
+  // A form saved when there were two ways of speaking: the one lines were
+  // read with is kept, as Mini does, or else the one candidates were made with.
+  if (!fields.style.value && typeof data.sampleStyle === "string")
+    fields.style.value = data.sampleStyle;
   // A choice the page no longer offers falls back to the first.
   if (!modelById(fields.model.value)) fields.model.value = DEFAULT_MODEL.id;
   if (!(fields.decoder.value in DECODER_LABELS))
@@ -393,24 +396,21 @@ function generationInput() {
   const input = {
     caption: value("caption"),
     line: oneLine(fields.line.value),
-    sampleStyle: value("sampleStyle"),
+    style: value("style"),
   };
   const errors = checkVoiceInput({
     characterName: "-",
     voiceName: "-",
     ...input,
-    style: value("style"),
   });
-  return showFieldErrors(errors, ["caption", "line", "sampleStyle", "style"])
-    ? input
-    : null;
+  return showFieldErrors(errors, ["caption", "line", "style"]) ? input : null;
 }
 
-async function makeOne({ caption, line, sampleStyle, seed }) {
+async function makeOne({ caption, line, style, seed }) {
   const r = await engine.synthesize({
     text: line,
     caption,
-    style: sampleStyle,
+    style,
     seed,
     decoder: fields.decoder.value,
   });
@@ -423,7 +423,7 @@ async function makeOne({ caption, line, sampleStyle, seed }) {
     seed,
     caption,
     line,
-    sampleStyle,
+    style,
     wav,
     seconds: r.pcm.length / r.sampleRate,
     took: r.took,
@@ -452,6 +452,22 @@ async function runEngine(task) {
     busy = false;
     hideProgress();
     updateButtons();
+  }
+}
+
+// Shows the seconds gone by while work runs. Stopping has its own words.
+async function timed(show, work) {
+  const started = performance.now();
+  const tick = () => {
+    if (!stopped)
+      show(`（${Math.round((performance.now() - started) / 1000)} 秒）`);
+  };
+  tick();
+  const timer = setInterval(tick, 500);
+  try {
+    return await work();
+  } finally {
+    clearInterval(timer);
   }
 }
 
@@ -512,8 +528,10 @@ $("remake").addEventListener("click", () => {
   if (!sel || !input) return;
   saveForm();
   runEngine(async () => {
-    makeStatus(`seed ${sel.seed} で作り直しています…`);
-    const c = await makeOne({ ...input, seed: sel.seed });
+    const c = await timed(
+      (time) => makeStatus(`seed ${sel.seed} で作り直しています…${time}`),
+      () => makeOne({ ...input, seed: sel.seed }),
+    );
     makeStatus(`候補 ${c.number} を作りました（${c.took.toFixed(1)} 秒）。`);
   });
 });
@@ -548,7 +566,7 @@ function renderCandidates() {
       audio.src = c.url;
       const detail = document.createElement("p");
       detail.className = "hint";
-      detail.textContent = `声の説明：${c.caption}／台詞：${c.line}${c.sampleStyle ? `／話し方：${c.sampleStyle}` : ""}`;
+      detail.textContent = `声の説明：${c.caption}／台詞：${c.line}${c.style ? `／話し方：${c.style}` : ""}`;
       li.append(label, audio, detail);
       return li;
     }),
@@ -568,15 +586,21 @@ $("try").addEventListener("click", () => {
   if (!sel || !text) return;
   saveForm();
   runEngine(async () => {
-    $("trial-status").textContent = `候補 ${sel.number} の声で読んでいます…`;
     try {
-      const r = await engine.synthesize({
-        text,
-        style: value("trialStyle"),
-        seed: sel.seed,
-        reference: { key: sel.id, wav: sel.wav },
-        decoder: fields.decoder.value,
-      });
+      const r = await timed(
+        (time) =>
+          ($("trial-status").textContent =
+            `候補 ${sel.number} の声で読んでいます…${time}`),
+        () =>
+          engine.synthesize({
+            text,
+            // Mini reads with the voice's own way of speaking.
+            style: value("trialStyle") || sel.style,
+            seed: sel.seed,
+            reference: { key: sel.id, wav: sel.wav },
+            decoder: fields.decoder.value,
+          }),
+      );
       const audio = $("trial-audio");
       if (audio.src) URL.revokeObjectURL(audio.src);
       audio.src = URL.createObjectURL(
@@ -603,7 +627,6 @@ function exportInput() {
   return {
     characterName: value("characterName"),
     voiceName: value("voiceName") || value("characterName"),
-    style: value("style"),
     candidate: sel,
     generator: {
       app: "trpg-voice-bridge-mini designer-web",
@@ -632,10 +655,9 @@ $("review").addEventListener("click", () => {
     voiceName: input.voiceName,
     caption: input.candidate.caption,
     line: input.candidate.line,
-    sampleStyle: input.candidate.sampleStyle,
-    style: input.style,
+    style: input.candidate.style,
   });
-  if (!showFieldErrors(errors, ["characterName", "voiceName", "style"])) return;
+  if (!showFieldErrors(errors, ["characterName", "voiceName"])) return;
   saveForm();
   const rows = [
     ["キャラ名", input.characterName],
@@ -647,8 +669,7 @@ $("review").addEventListener("click", () => {
     ["作ったモデル", modelText(input.candidate)],
     ["参照音声の台詞", input.candidate.line],
     ["声の説明", input.candidate.caption],
-    ["試聴時の話し方", input.candidate.sampleStyle || "（なし）"],
-    ["普段の話し方", input.style || "（なし）"],
+    ["話し方", input.candidate.style || "（なし）"],
   ];
   $("confirm-list").replaceChildren(
     ...rows.flatMap(([k, v]) => {
@@ -729,8 +750,7 @@ function renderSamples() {
       for (const [k, v] of [
         ["声の説明", s.caption],
         ["試聴する台詞", s.line],
-        ["試聴時の話し方", s.sampleStyle],
-        ["普段の話し方", s.style],
+        ["話し方", s.style],
         ["seed", s.seed],
       ]) {
         if (!v) continue;
