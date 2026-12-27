@@ -32,10 +32,7 @@ function fvtt() {
     Intl,
     __trpgCollectorSettings: { adapter: "fvtt", contextId: "world-1" },
   };
-  vm.runInNewContext(
-    readFileSync(new URL("../collector/page.js", import.meta.url), "utf8"),
-    context,
-  );
+  run(vm.createContext(context), "fitted", "page");
   let n = 0;
   return (content) => {
     hook({
@@ -125,7 +122,7 @@ test("AXE captures the public tab and forwards only new public character lines",
     })()`,
     context,
   );
-  for (const name of ["fly", "page"])
+  for (const name of ["fly", "fitted", "page"])
     vm.runInContext(
       readFileSync(new URL(`../collector/${name}.js`, import.meta.url), "utf8"),
       context,
@@ -178,7 +175,7 @@ test("Kagaribi forwards only new public lines of the chosen tab", async () => {
       channel: "main",
     },
   });
-  for (const name of ["kagaribi", "page"])
+  for (const name of ["kagaribi", "fitted", "page"])
     vm.runInContext(
       readFileSync(new URL(`../collector/${name}.js`, import.meta.url), "utf8"),
       context,
@@ -292,7 +289,7 @@ test("Lily forwards public character lines, not votes, records or commands", asy
     })()`,
     context,
   );
-  run(context, "fly", "page");
+  run(context, "fly", "fitted", "page");
   assert.equal((await context.__trpgCollectorReady).ok, true);
   deliver("投票を開始します", { tags: [] });
   deliver("バフを付与 毒/3R > [ゴブリン]");
@@ -331,7 +328,7 @@ test("OnsenRoom forwards public lines, telling apart two that share an ID", asyn
     document: { getElementById: (id) => (id === "id_room_id" ? room : {}) },
     text_chat_array: [row("aaaaa", "履歴")],
   });
-  run(context, "onsenroom", "page");
+  run(context, "onsenroom", "fitted", "page");
   assert.equal((await context.__trpgCollectorReady).ok, true);
   // The page puts the newest first.
   context.text_chat_array = [
@@ -431,7 +428,7 @@ test("Tekey forwards lines open to everyone from the chosen tab", async () => {
     [...found.channels].map((c) => c.name),
     ["メイン"],
   );
-  run(context, "page");
+  run(context, "fitted", "page");
   assert.equal((await context.__trpgCollectorReady).ok, true);
   let n = 0;
   const say = (text, changes = {}) => {
@@ -529,7 +526,7 @@ test("Roll20 forwards plain public lines, naming those said in a row", async () 
   };
   const by = (name) => element("SPAN", "by", [`${name}:`]);
   line("general", [by("メリッサ"), "履歴"]);
-  run(context, "roll20", "page");
+  run(context, "roll20", "fitted", "page");
   assert.equal((await context.__trpgCollectorReady).ok, true);
   line("general", ["続きの", element("STRONG", "", ["発言"])]);
   line("general", [by("メリッサ"), "さかのぼった履歴"], 0);
@@ -621,7 +618,7 @@ test("DodontoF2 forwards plain public lines of the chosen tab", async () => {
     [...found.channels].map((c) => c.id),
     ["メイン", "雑談"],
   );
-  run(context, "page");
+  run(context, "fitted", "page");
   assert.equal((await context.__trpgCollectorReady).ok, true);
   line("こんばんは！");
   line("2d6", { more: [span("dice success", "(2D6) ＞ 11")] });
@@ -665,4 +662,523 @@ test("Roll20 message IDs give the time they were made", () => {
     id = digits[t % 64] + id;
   assert.equal(context.__trpgRoll20.timeOf(`${id}abcdefghijkl`), now);
   assert.equal(context.__trpgRoll20.timeOf("m1"), null);
+});
+
+// ---- 汎用ツール（クリック選択） ----
+
+// As much of a page as generic.js looks at. h("p.name.big[data-id=1]", ...)
+class Node {
+  constructor(nodeType, nodeValue = null) {
+    Object.assign(this, { nodeType, nodeValue, childNodes: [] });
+    this.parentElement = null;
+  }
+  get textContent() {
+    return this.nodeValue ?? this.childNodes.map((n) => n.textContent).join("");
+  }
+  get children() {
+    return this.childNodes.filter((n) => n.nodeType === 1);
+  }
+  get nextSibling() {
+    const all = this.parentElement.childNodes;
+    return all[all.indexOf(this) + 1] ?? null;
+  }
+  get attributes() {
+    return Object.entries(this.attrs).map(([name, value]) => ({ name, value }));
+  }
+  getAttribute(name) {
+    return this.attrs[name] ?? null;
+  }
+  hasAttribute(name) {
+    return name in this.attrs;
+  }
+  contains(node) {
+    for (; node; node = node.parentElement) if (node === this) return true;
+    return false;
+  }
+  querySelectorAll() {
+    return this.children.flatMap((c) => [c, ...c.querySelectorAll("*")]);
+  }
+  checkVisibility() {
+    for (let at = this; at; at = at.parentElement)
+      if ("hidden" in at.attrs) return false;
+    return true;
+  }
+  get isConnected() {
+    let at = this;
+    while (at.parentElement) at = at.parentElement;
+    return at.tagName === "BODY";
+  }
+  compareDocumentPosition(node) {
+    let top = this;
+    while (top.parentElement) top = top.parentElement;
+    const all = [top, ...top.querySelectorAll("*")];
+    return all.indexOf(node) > all.indexOf(this) ? 4 : 2;
+  }
+  put(node, index = this.childNodes.length) {
+    this.childNodes.splice(index, 0, node);
+    node.parentElement = this;
+    return node;
+  }
+  remove() {
+    const all = this.parentElement.childNodes;
+    all.splice(all.indexOf(this), 1);
+    this.parentElement = null;
+  }
+}
+const h = (what, ...children) => {
+  const el = new Node(1);
+  const [, tag, names, attrs] = /^([\w-]+)((?:\.[\w-]+)*)(.*)$/.exec(what);
+  el.tagName = tag.toUpperCase();
+  el.attrs = {};
+  if (names) el.attrs.class = names.slice(1).replaceAll(".", " ");
+  for (const [, k, v = ""] of attrs.matchAll(/\[([\w-]+)(?:=([^\]]*))?\]/g))
+    el.attrs[k] = v;
+  for (const c of children) el.put(typeof c === "string" ? new Node(3, c) : c);
+  return el;
+};
+const plainRow = (text, name = "メリッサ") =>
+  h("li", h("time", "12:00"), h("b", name), h("p", text));
+
+function generic(log, { parts, start = {} } = {}) {
+  const sent = [];
+  const timers = [];
+  let observer = null,
+    clock = 1000;
+  const location = {
+    origin: "https://vtt.example",
+    href: "https://vtt.example/1",
+  };
+  const body = h("body", log);
+  const context = vm.createContext({
+    Intl,
+    document: { body },
+    chrome: {
+      runtime: {
+        id: "x",
+        sendMessage: async (m) => void sent.push(structuredClone(m)),
+      },
+    },
+    crypto: globalThis.crypto,
+    location,
+    Date: class extends Date {
+      static now = () => clock;
+    },
+    getComputedStyle: (el) => ({
+      whiteSpace: "normal",
+      display: "block",
+      overflowY: el.scrollHeight ? "auto" : "visible",
+    }),
+    addEventListener() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: (f) => timers.push(f),
+    clearTimeout() {},
+    MutationObserver: class {
+      constructor(f) {
+        observer = f;
+      }
+      observe() {}
+      disconnect() {
+        observer = null;
+      }
+    },
+  });
+  run(context, "fitted", "generic");
+  const api = context.__trpgGeneric;
+  const spec = parts ? api.describe(log, parts) : api.infer(log)?.spec;
+  const selectionId = spec && api.choose(log, spec);
+  const settle = () => {
+    observer?.();
+    for (let i = 0; i < 20 && timers.length; i++) {
+      clock += 120;
+      timers.shift()();
+    }
+  };
+  return {
+    api,
+    sent,
+    location,
+    spec,
+    settle,
+    pass: (ms) => (clock += ms),
+    begin: () =>
+      api.start({
+        selectionId,
+        connectionId: "c1",
+        contextId: "卓",
+        irodoriV5: true,
+        ...start,
+      }),
+    say(...rows) {
+      for (const row of rows) log.put(row);
+      settle();
+    },
+    heard: () =>
+      sent
+        .filter((m) => m.type === "generic-event")
+        .map((m) => [m.payload.speaker.name, m.payload.text]),
+  };
+}
+const history = () => [plainRow("履歴"), plainRow("；履歴の台詞", "ゴブリン")];
+
+test("generic reads new lines that begin with a semicolon, without it", () => {
+  const chat = generic(h("ul", ...history()));
+  assert.equal(chat.begin().ok, true);
+  for (const text of [
+    "；扉を開けるよ",
+    ";扉を開けるよ",
+    ";　扉を開けるよ",
+    "；待って；まだ早い",
+    "扉を開けるよ",
+    "あとで；話そう",
+    "Vこんにちは",
+    "：こんにちは",
+    "；",
+    "；；",
+    "; ;",
+    "；（ブリッジ声登録）低い声",
+    "；（ブリッジ声削除）",
+    "（ブリッジ声削除）",
+  ])
+    chat.say(plainRow(text));
+  chat.say(
+    h(
+      "li",
+      h("time", "12:01"),
+      h("b", "ゴブリン："),
+      h("p", "；一", h("br"), "二"),
+    ),
+  );
+  // Said twice, both at once: two lines.
+  chat.say(plainRow("；行こう"), plainRow("；行こう"));
+  assert.deepEqual(chat.heard(), [
+    ["メリッサ", "扉を開けるよ"],
+    ["メリッサ", "扉を開けるよ"],
+    ["メリッサ", "扉を開けるよ"],
+    ["メリッサ", "待って；まだ早い"],
+    ["メリッサ", "（ブリッジ声登録）低い声"],
+    ["メリッサ", "（ブリッジ声削除）"],
+    ["ゴブリン", "一\n二"],
+    ["メリッサ", "行こう"],
+    ["メリッサ", "行こう"],
+  ]);
+  const ids = chat.sent.map((m) => m.payload.messageId);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(chat.sent[0].connectionId, "c1");
+  assert.equal(chat.sent[0].payload.contextId, "卓");
+});
+
+test("generic counts 500 characters after the semicolon is taken off", () => {
+  const chat = generic(h("ul", ...history()));
+  chat.begin();
+  chat.say(
+    plainRow(`；${"あ".repeat(500)}`),
+    plainRow(`；${"い".repeat(501)}`),
+  );
+  assert.deepEqual(
+    chat.sent.map((m) => [m.payload.text, m.payload.tooLong]),
+    [
+      ["あ".repeat(500), undefined],
+      [`${"い".repeat(16)}…`, true],
+    ],
+  );
+});
+
+test("generic drops lines that are not like the plain example", () => {
+  const log = h("ul", ...history());
+  const chat = generic(log);
+  chat.begin();
+  const li = (what, ...more) =>
+    h(what, h("time", "12:00"), h("b", "GM"), ...more, h("p", "；秘密だよ"));
+  chat.say(
+    li("li.whisper"),
+    li("li.msgKind"),
+    li("li[data-visibility=gm]"),
+    li("li[data-secret=true]"),
+    li("li[hidden]"),
+    li("li", h("span", "→ メリッサ")),
+    li("li", h("i[aria-label=秘話]")),
+    li("li", "（秘話）"),
+    h("li", h("time", "12:00"), h("b", "GM → メリッサ"), h("p", "；秘密だよ")),
+    h(
+      "li",
+      h("time", "12:00"),
+      h("b", "GM"),
+      h("p", h("span.dice-result", "；7")),
+    ),
+    h("li", h("time", "12:00"), h("b", "GM"), h("p", "；札", h("table", "表"))),
+    h("li", h("time", "12:00"), h("p", "；名前がない")),
+  );
+  assert.deepEqual(chat.sent, []);
+  // What it left out stays out when it is opened or edited later, and words
+  // like 秘密 in the text itself are no reason to leave a line out.
+  delete log.children[2].attrs.class;
+  chat.say(li("li.mine", h("button.edit", "編集")));
+  assert.deepEqual(chat.heard(), [["GM", "秘密だよ"]]);
+  assert.equal(JSON.stringify(chat.sent).includes("札"), false);
+});
+
+test("generic leaves quotes, buttons and hidden words out of the text", () => {
+  const chat = generic(h("ul", ...history()));
+  chat.begin();
+  chat.say(
+    h(
+      "li",
+      h("time", "12:00"),
+      h("b", "メリッサ"),
+      h(
+        "p",
+        h("blockquote", "前の発言"),
+        "；行く",
+        h("strong", "ぞ"),
+        h("button", "返信"),
+        h("span[hidden]", "隠し"),
+      ),
+    ),
+  );
+  assert.deepEqual(chat.heard(), [["メリッサ", "行くぞ"]]);
+});
+
+test("generic takes only what is added after the last line", () => {
+  const row = (id, text) => {
+    const el = plainRow(text);
+    el.attrs["data-id"] = id;
+    return el;
+  };
+  const log = h("ul", row("a1", "一"), row("a2", "；二"), h("li.end"));
+  const chat = generic(log);
+  assert.equal(chat.begin().ok, true);
+  log.put(row("a0", "；さかのぼった履歴"), 0);
+  chat.settle();
+  // New lines go before the mark the page keeps at the end.
+  log.put(row("a3", "；三"), 3);
+  chat.settle();
+  assert.deepEqual(chat.heard(), [["メリッサ", "三"]]);
+  // An edit, and the same lines drawn again.
+  log.children[1].children[2].childNodes[0].nodeValue = "；書き直し";
+  chat.settle();
+  for (const old of [...log.children]) old.remove();
+  for (const id of ["a1", "a2", "a3"]) log.put(row(id, "；二"));
+  chat.settle();
+  assert.equal(chat.heard().length, 1);
+  chat.say(row("a4", "；四"));
+  assert.deepEqual(chat.heard().at(-1), ["メリッサ", "四"]);
+});
+
+test("generic waits for a line drawn in pieces", () => {
+  const log = h("ul", ...history());
+  const chat = generic(log);
+  chat.begin();
+  const late = h("li", h("time", "12:00"));
+  log.put(late);
+  const text = h("p", "；ま");
+  chat.say(plainRow("；先の行"));
+  assert.deepEqual(chat.heard(), [["メリッサ", "先の行"]]);
+  // It never came to have a name and text in time, and is not read later.
+  late.put(h("b", "メリッサ"));
+  late.put(text);
+  chat.settle();
+  assert.equal(chat.heard().length, 1);
+});
+
+test("generic stops when the frame, its lines or the page change", () => {
+  const cases = {
+    replaced: (log) => {
+      for (const old of [...log.children]) old.remove();
+      log.put(plainRow("；別のタブ"));
+      log.put(plainRow("；別のタブ2"));
+    },
+    hidden: (log) => {
+      log.attrs.hidden = "";
+      log.put(plainRow("；台詞"));
+    },
+    moved: (log, chat) => {
+      chat.location.href = "https://vtt.example/2";
+      log.put(plainRow("；台詞"));
+    },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const log = h("ul", ...history());
+    const chat = generic(log);
+    chat.begin();
+    change(log, chat);
+    chat.settle();
+    chat.settle();
+    assert.deepEqual(
+      chat.sent.map((m) => m.type),
+      ["generic-ended"],
+      name,
+    );
+    assert.match(chat.sent[0].reason, /もう一度選んで/);
+    assert.equal(chat.api.state().state, "none");
+  }
+  // Stopped by the user: the choice stays, and history is not read again.
+  const log = h("ul", ...history());
+  const chat = generic(log);
+  chat.begin();
+  chat.api.stop();
+  chat.say(plainRow("；止めている間"));
+  assert.equal(chat.api.state().state, "selected");
+  assert.equal(chat.begin().ok, true);
+  chat.say(plainRow("；再開"));
+  assert.deepEqual(chat.heard(), [["メリッサ", "再開"]]);
+});
+
+test("generic reads 名前：本文 in one element, and a name inside the text", () => {
+  const lines = generic(
+    h("div", h("p", "メリッサ：やあ"), h("p", "ゴブリン: ；ぎゃあ")),
+  );
+  assert.equal(lines.spec.name, null);
+  lines.begin();
+  lines.say(
+    h("p", "メリッサ：；時刻は12：30だ"),
+    h("p", "12:30 メリッサ：；時刻つき"),
+    h("p", "GM→メリッサ：；秘話"),
+    h("p", "[雑談] メリッサ：；宛先つき"),
+    h("p", "；名前がない"),
+  );
+  assert.deepEqual(lines.heard(), [["メリッサ", "時刻は12：30だ"]]);
+
+  const row = (text) => h("div", h("b", "メリッサ"), text);
+  const inside = generic(h("section", row("：やあ"), row("：；どうも")));
+  inside.begin();
+  inside.say(row("：；行こう"));
+  assert.deepEqual(inside.heard(), [["メリッサ", "行こう"]]);
+});
+
+test("generic learns from one line pointed out, and refuses a private one", () => {
+  const row = plainRow("；接続テスト");
+  const [, name, text] = row.children;
+  const chat = generic(h("ul", row), { parts: { row, name, text } });
+  assert.equal(chat.begin().ok, true);
+  chat.say(plainRow("；行こう"));
+  assert.deepEqual(chat.heard(), [["メリッサ", "行こう"]]);
+
+  const secret = plainRow("内緒の話");
+  secret.attrs.class = "secret";
+  const log = h("ul", secret);
+  const [, n, t] = secret.children;
+  assert.throws(
+    () => chat.api.describe(log, { row: secret, name: n, text: t }),
+    /見本にできません/,
+  );
+  assert.equal(chat.api.infer(log), null);
+});
+
+// CCFOLIA 1.38: the time is inside the name's element, and only the lines near
+// what is shown are drawn.
+const ccfoliaRow = (index, text, time = "今日 7:25", name = "メリッサ") =>
+  h(
+    `div[data-index=${index}]`,
+    h(
+      "div.MuiListItem-root",
+      h("div.MuiListItemAvatar-root", h("div", h("div", h("img")))),
+      h(
+        "div.MuiListItemText-root",
+        h(
+          "h6.MuiListItemText-primary",
+          name,
+          h("span.MuiTypography-caption", `\u00a0-\u00a0${time}`),
+        ),
+        h("p.MuiListItemText-secondary", text),
+      ),
+      h("div", h("button[aria-label=チャットを編集する]", h("svg"))),
+    ),
+    h("hr"),
+  );
+
+test("generic leaves the time out of a name that holds it", () => {
+  const log = h(
+    "div",
+    ccfoliaRow(0, "一", "2026/12/20", "ティッカ"),
+    ccfoliaRow(1, "二", "先週 月曜日 7:12"),
+    ccfoliaRow(2, "三", "昨日 23:59"),
+  );
+  const chat = generic(log);
+  assert.equal(chat.begin().ok, true);
+  chat.say(ccfoliaRow(3, "；おはようさん"));
+  chat.say(ccfoliaRow(4, "；見て", "2026/12/28", "ティッカ"));
+  // Typed in the name itself, it is still no plain name.
+  chat.say(ccfoliaRow(5, "；だめ", "今日 7:26", "GM 12:30"));
+  assert.deepEqual(chat.heard(), [
+    ["メリッサ", "おはようさん"],
+    ["ティッカ", "見て"],
+  ]);
+});
+
+test("generic rests while scrolled up, and ends when the tab is another", () => {
+  const texts = [
+    "；一",
+    "；二",
+    "；三",
+    "；四",
+    "；五",
+    "；六",
+    "；七",
+    "；八",
+  ];
+  const make = () => {
+    const log = h("div");
+    Object.assign(log, { scrollHeight: 800, clientHeight: 300 });
+    const draw = (from, to, lines = texts) => {
+      for (const old of [...log.children]) old.remove();
+      for (let i = from; i < to; i++) log.put(ccfoliaRow(i, lines[i]));
+      log.scrollTop = to * 100 - 300;
+    };
+    draw(2, 8);
+    return { log, draw, chat: generic(log) };
+  };
+  const { log, draw, chat } = make();
+  draw(0, 5);
+  assert.match(chat.begin().error, /いちばん下まで/);
+  draw(2, 8);
+  assert.equal(chat.begin().ok, true);
+  draw(0, 5);
+  chat.settle();
+  chat.pass(5000);
+  chat.settle();
+  assert.deepEqual(chat.sent, []);
+  // Back at the end: nothing of the history is read, and new lines are.
+  draw(2, 8);
+  chat.settle();
+  chat.pass(1000);
+  chat.settle();
+  assert.deepEqual(chat.sent, []);
+  log.put(ccfoliaRow(8, "；九"));
+  log.scrollTop = 500;
+  chat.settle();
+  assert.deepEqual(chat.heard(), [["メリッサ", "九"]]);
+
+  const other = make();
+  other.chat.begin();
+  other.draw(0, 5);
+  other.chat.settle();
+  other.draw(
+    2,
+    8,
+    texts.map((t) => `${t}秘密`),
+  );
+  other.chat.settle();
+  other.chat.pass(1000);
+  other.chat.settle();
+  assert.deepEqual(
+    other.chat.sent.map((m) => m.type),
+    ["generic-ended"],
+  );
+});
+
+test("generic finds the log around a line that was clicked", () => {
+  const group = (...rows) => h("section", ...rows);
+  const log = h(
+    "div",
+    group(plainRow("一"), plainRow("二")),
+    group(plainRow("三"), plainRow("四")),
+  );
+  const chat = generic(log);
+  const clicked = log.children[0].children[1].children[2];
+  assert.equal(chat.api.around(clicked).root, log.children[0]);
+  // What scrolls holds the groups to come.
+  Object.assign(log, { scrollHeight: 900, clientHeight: 300 });
+  assert.equal(chat.api.around(clicked).root, log);
+  assert.equal(chat.api.around(h("p", "外")), null);
 });
