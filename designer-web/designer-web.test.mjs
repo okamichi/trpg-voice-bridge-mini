@@ -17,6 +17,7 @@ import {
   modelById,
   modelForSize,
 } from "./src/model.js";
+import { LoadRecord } from "./src/load-record.js";
 import { MINI_MODEL } from "../mini/model.mjs";
 
 const nodeSha = (b) => createHash("sha256").update(b).digest("hex");
@@ -329,4 +330,56 @@ test("coi.js does not reload where the service worker cannot help", async () => 
     state: "insecure",
     reloads: 0,
   });
+});
+
+test("a model is known to open only after the page outlived it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const kept = new Map();
+  const storage = () => ({
+    getItem: (k) => kept.get(k) ?? null,
+    setItem: (k, v) => kept.set(k, v),
+  });
+  // A new record is what the page finds when it is opened again.
+  const seen = (id) => new LoadRecord(storage).state(id);
+  const page = new LoadRecord(storage);
+  assert.equal(seen("a"), null);
+
+  page.begin("a");
+  assert.equal(seen("a"), "trying"); // ended while loading
+  page.done("a");
+  t.mock.timers.tick(9000);
+  assert.equal(seen("a"), "trying"); // ended right after
+  t.mock.timers.tick(1000);
+  assert.equal(seen("a"), "ok");
+
+  page.begin("a"); // speaking
+  page.settle(); // leaving meanwhile proves nothing
+  assert.equal(seen("a"), "trying");
+  page.done("a");
+  page.begin("a"); // again, before the wait was over
+  t.mock.timers.tick(20000);
+  assert.equal(seen("a"), "trying");
+  page.done("a");
+  page.settle(); // leaving after it is done
+  assert.equal(seen("a"), "ok");
+
+  page.begin("b");
+  page.forget("b");
+  assert.equal(seen("b"), null);
+  assert.equal(seen("a"), "ok");
+});
+
+test("a load record that cannot be read or kept never says ok", () => {
+  const denied = new LoadRecord(() => {
+    throw new Error("denied");
+  });
+  denied.begin("a");
+  denied.done("a");
+  denied.settle();
+  assert.equal(denied.state("a"), null);
+  for (const bad of ["{", "null", "3", '{"a":1}'])
+    assert.equal(
+      new LoadRecord(() => ({ getItem: () => bad })).state("a"),
+      null,
+    );
 });

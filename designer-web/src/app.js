@@ -10,6 +10,7 @@ import {
   modelForSize,
 } from "./model.js";
 import { ModelStore } from "./model-store.js";
+import { LoadRecord } from "./load-record.js";
 import { Engine, defaultThreads, engineBlockers } from "./engine.js";
 import { pcmToWav } from "./wav.js";
 import { buildTvoice, checkVoiceInput } from "./tvoice.js";
@@ -31,6 +32,7 @@ const DEFAULT_TRIAL = "ありがとう。また会えるのを楽しみにして
 
 const store = new ModelStore();
 const engine = new Engine();
+const record = new LoadRecord();
 const blockers = engineBlockers();
 let candidates = [];
 let selectedId = null;
@@ -178,11 +180,14 @@ function setModelButtons() {
   $("download").disabled =
     !on || keptId === selectedModel().id || !storeSupported;
   $("model-file").disabled = !on;
+  $("load-kept").hidden =
+    keptId !== selectedModel().id || engineReady() || loading;
+  $("load-kept").disabled = !on || busy;
   document
     .querySelector('label[for="model-file"]')
     .classList.toggle("disabled", !on);
   fields.model.disabled = modelTask || loading || busy;
-  $("remove-model").disabled = modelTask || loading || !keptId;
+  $("remove-model").disabled = modelTask || loading || !(keptId || partialId);
 }
 
 // The model part of the page from what is known: the chosen model, the one
@@ -202,11 +207,15 @@ function renderModel(note = "") {
   else if (!storeSupported)
     text =
       "このブラウザにはモデルを保存できません。手元の GGUF を選んで使ってください。";
-  else if (kept?.id === m.id) text = "ブラウザに保存済みのモデルがあります。";
+  else if (kept?.id === m.id)
+    text =
+      record.state(m.id) === "trying"
+        ? "前回、モデルの読み込み中か音声の作成中にページが終わったため、自動の読み込みを止めています。もう一度試すなら「保存済みモデルを読み込む」を、やめるなら詳細設定の「保存済みモデルを削除」を押してください。"
+        : "ブラウザに保存済みのモデルがあります。「保存済みモデルを読み込む」を押すと使えます。";
   else {
     text =
       partialId === m.id
-        ? "前回のダウンロードが途中で終わっています。もう一度ダウンロードしてください。"
+        ? "前回のダウンロードが途中で終わっています。もう一度ダウンロードしてください。途中までのファイルは、詳細設定の「保存済みモデルを削除」で消せます。"
         : `${m.label}（${m.file}、${GB(m.bytes)} GB）はまだありません。ダウンロードするか、手元の GGUF を選んでください。`;
     if (kept)
       text += `ブラウザに保存済みの ${kept.label} は、別のモデルを保存すると消えます。`;
@@ -228,11 +237,14 @@ async function openModel(file, model, label) {
   showModelError(null);
   showProgress("モデルを読み込んでいます", 0, 0, false);
   loading = true;
-  setModelButtons();
+  renderModel();
+  record.begin(model.id);
   try {
     await engine.load(file, model, threadsWanted());
+    record.done(model.id);
     loadedSource = label;
   } catch (e) {
+    record.forget(model.id);
     showModelError(
       `${model.label} を読み込めませんでした（${e.message}）。もう一度試すか、手元の GGUF を選んでください。メモリが足りないときは、ほかのタブやアプリを閉じてください。`,
     );
@@ -270,6 +282,16 @@ async function loadKept() {
   }
 }
 
+// Opens the kept model without being asked, when it is the chosen one and
+// this browser has got through opening it before.
+function autoLoadKept() {
+  const { id } = selectedModel();
+  if (keptId === id && !blockers.length && record.state(id) === "ok")
+    loadKept();
+}
+
+$("load-kept").addEventListener("click", loadKept);
+
 async function withModelTask(task) {
   modelTask = true;
   setModelButtons();
@@ -302,8 +324,7 @@ fields.model.addEventListener("change", () => {
   renderModel();
   updateButtons();
   const m = selectedModel();
-  if (engine.model?.id !== m.id && keptId === m.id && !blockers.length)
-    loadKept();
+  if (engine.model?.id !== m.id) autoLoadKept();
 });
 
 $("download").addEventListener("click", () => {
@@ -357,20 +378,29 @@ $("model-abort").addEventListener("click", () => store.abort());
 
 $("remove-model").addEventListener("click", async () => {
   const kept = modelById(keptId);
+  const model = kept ?? modelById(partialId);
   if (
-    !kept ||
+    !model ||
     !confirm(
-      `ブラウザに保存した ${kept.label}（約 ${GB(kept.bytes)} GB）を削除します。次に使うときは、もう一度ダウンロードするか、手元の GGUF を選びます。`,
+      kept
+        ? `ブラウザに保存した ${kept.label}（約 ${GB(kept.bytes)} GB）を削除します。次に使うときは、もう一度ダウンロードするか、手元の GGUF を選びます。`
+        : `ダウンロードが途中で終わった ${model.label} のファイルを削除します。`,
     )
   )
     return;
+  showModelError(null);
   try {
     await store.remove();
+    record.forget(model.id);
   } catch (e) {
     showModelError(e.message);
   }
   await refreshStore();
-  if (engine.loaded && engine.model?.id === kept.id)
+  if (keptId || partialId)
+    showModelError(
+      "削除できませんでした。ほかのタブでこのページを開いていたら、閉じてからやり直してください。",
+    );
+  else if (kept && engine.loaded && engine.model?.id === kept.id)
     renderModel(
       "保存したモデルは削除しました。読み込み済みのモデルは、このページを閉じるまで使えます。",
     );
@@ -436,9 +466,11 @@ async function makeOne({ caption, line, style, seed }) {
 }
 
 async function runEngine(task) {
+  const { id } = engine.model;
   busy = true;
   stopped = false;
   updateButtons();
+  record.begin(id);
   try {
     if (!engine.loaded) {
       makeStatus("モデルを読み込み直しています…");
@@ -449,6 +481,7 @@ async function runEngine(task) {
   } catch (e) {
     if (!e.stopped && !stopped) makeStatus(`作れませんでした：${e.message}`);
   } finally {
+    record.done(id);
     busy = false;
     hideProgress();
     updateButtons();
@@ -792,7 +825,7 @@ function updateButtons() {
   fields.count.disabled = busy;
   for (const b of $("sample-list").querySelectorAll("button"))
     b.disabled = busy;
-  fields.model.disabled = modelTask || loading || busy;
+  setModelButtons();
 }
 
 // The engine has a model: it is open, or it was and can be opened again
@@ -849,9 +882,11 @@ function init() {
 
   updateButtons();
   renderModel();
-  refreshStore().then((st) => {
-    if (st.kept && st.kept === selectedModel().id && !blockers.length)
-      loadKept();
+  addEventListener("pagehide", () => record.settle());
+  refreshStore().then(() => {
+    // The button that removes the model is in there.
+    if (record.state(keptId) === "trying") $("advanced").open = true;
+    autoLoadKept();
   });
 }
 
